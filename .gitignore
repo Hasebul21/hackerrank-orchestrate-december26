@@ -1,0 +1,15 @@
+/log.txt
+/agent-trace/
+/agent-trace.zip
+/chat_transcript.zip
+/code.zip
+/output.csv
+/submission-stage/
+/scratch/
+/claude-session-*.txt
+.cache/
+.venv/
+__pycache__/
+.env
+.DS_Store
+/.claude/
