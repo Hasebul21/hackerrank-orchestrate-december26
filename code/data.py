@@ -184,6 +184,38 @@ class Dataset(object):
         return visible(self._by_deliveries("video_segment_metrics", "video_segment_metrics", ids),
                        as_of)
 
+    # ---- lookups by delivery, for reference and peer deliveries (B3) -----
+    def scopes_by_ids(self, scope_ids):
+        # type: (Sequence[str]) -> Dict[str, Dict]
+        """Scope rows by id, including peer scopes (case_id NULL)."""
+        return {s["scope_id"]: s for s in self._in_scopes("case_scopes", "case_scopes", scope_ids)}
+
+    def deliveries_by_ids(self, delivery_ids, as_of):
+        # type: (Sequence[str], str) -> List[Dict]
+        rows = self._by_deliveries("delivery_report", "delivery_report", list(delivery_ids))
+        return visible(rows, as_of, ("delivery_date",))
+
+    def peer_deliveries(self, campaign_id, as_of):
+        # type: (str, str) -> List[Dict]
+        """Deliveries of the campaign's peer ads (ads.ad_source = 'peer'), e.g. case_33 delivery_736."""
+        peer_ads = [a["ad_id"] for a in self.ads(campaign_id) if a["ad_source"] == "peer"]
+        if not peer_ads:
+            return []
+        marks = ",".join("?" * len(peer_ads))
+        rows = self._query("delivery_report",
+                           "SELECT * FROM delivery_report WHERE ad_id IN (%s)" % marks,
+                           tuple(peer_ads))
+        return visible(rows, as_of, ("delivery_date",))
+
+    def reports_for(self, table, delivery_ids, as_of):
+        # type: (str, Sequence[str], str) -> List[Dict]
+        """Visible rows of outcome_reports, secondary_reports, ab_tests or
+        video_segment_metrics for the given deliveries."""
+        if table not in ("outcome_reports", "secondary_reports", "ab_tests",
+                         "video_segment_metrics"):
+            raise ValueError("unknown report table: %s" % table)
+        return visible(self._by_deliveries(table, table, list(delivery_ids)), as_of)
+
     def ads(self, campaign_id):
         # type: (str) -> List[Dict]
         rows = self._query("ads", "SELECT * FROM ads WHERE campaign_id = ? ORDER BY ad_id",

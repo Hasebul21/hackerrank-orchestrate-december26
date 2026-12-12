@@ -133,3 +133,54 @@ Words:
   - `pairs (2, 2, 2)`: both (ad, scope) pairs are right (2 found, 2 given, 2 expected).
 - **What this teaches:** the pairs can be right while the dollars are wrong. That is why I watch exact match, not only pairs: the client pays for the right split.
 - **How it is tested:** `code/tests/test_evaluate.py` has `test_one_dollar_off_misses_headline` and `test_null_is_not_zero`.
+
+## B3 tools
+
+*Drafted by Claude for me to study (session S06, 2026-12-13). These are not my own answers. I still need to say them in my own words.*
+
+### 1. What B3 does
+
+The **tools** (small read-only functions in `code/tools.py` that the **model**, the AI that writes the plan, can call to look things up) give the model one case's markets, ad results, spending limits, A/B tests and ad creatives, and they keep hidden every record dated after the case's as_of and every record from other cases.
+
+Words:
+- **read-only**: the tools can look at the data but never change it.
+- **creative**: the ad itself: its text (**copy**), its button (**CTA**, "call to action", e.g. "Install Now"), and its image or video.
+- **A/B test**: two versions of an ad shown to similar people, to see which works better.
+
+### 2. One trap the tools handle: decoy funnel rows (N3), case_58
+
+- The request: case_58 decides on **2026-08-28** (as_of). Its **success event** (the one result the client pays for) is `verified_first_sandbox_campaign_published`: a marketer's first campaign that passed a check.
+- A **funnel** is the path a person walks before the real result: see the ad → click → start a draft → … → the result. Each step has fewer people. The data marks each report with a **stage**: `funnel` (a step on the way) or `outcome` (the real result).
+- The data for ad_184 (two deliveries, delivery_698 and delivery_699, $615.90 spent in total):
+
+| record | delivery | event | stage | count |
+|---|---|---|---|---|
+| outcome-report_1451 | delivery_698 | draft created | funnel | 355 |
+| outcome-report_1452 | delivery_698 | dashboard rows | funnel | 25 |
+| outcome-report_5213 | delivery_698 | **success event** | outcome | empty: **pending**, settles 2026-09-01 |
+| outcome-report_1453 | delivery_699 | draft created | funnel | 215 |
+| outcome-report_1454 | delivery_699 | dashboard rows | funnel | 85 |
+| outcome-report_5215 | delivery_699 | **success event** | outcome | empty: **pending**, settles 2026-09-01 |
+
+- **Without the defence:** the "dashboard rows" look like finished results (25 + 85 = 110). Then ad_184 would cost $615.90 / 110 = **$5.60** per result. The older ad, ad_131 (delivery_697), has 55 real results (outcome-report_1450) on $615.90 = **$11.20** each. So ad_184 would look twice as good and get the money. But the record itself warns: "Provisional browser-session completions. Previews and migrated drafts may appear more than once." Those rows are not the client's result.
+- **With the defence:** `get_performance()` counts only rows with stage `outcome` AND the request's success event as the **primary** result (the number the client's main goal is measured on). Every other row is labelled `"funnel: never primary"`. So ad_184's primary result is **pending** (no number yet), and pending ads get no money (DECISIONS.md D4). The expected answer is ad_131 in Texas for $120 (plan.md T6); the code that books money comes in B5.
+- **A second guard in the same case:** the real counts (17 and 48, outcome-report_5214 and _5216) arrive on 2026-09-01, after as_of, so the tools never show them.
+- **How it is tested:** `code/tests/test_tools.py`, `test_case_58_funnel_and_pending`. When Claude changed the code so funnel rows could count as primary (in S06), this test and the case_37 test failed. So the tests really catch the mistake.
+
+### 3. One function I can trace: `_snapshot()`
+
+- **Where:** `code/tools.py`, line 42 (line numbers as of S06). `get_performance()` (line 103) calls it for outcome reports (line 133) and for secondary reports (line 160).
+- **What it does:** one delivery can have several reports about the same thing over time. Each one is a **snapshot** (the number as it was on one day). `_snapshot()` takes those reports (already filtered by as_of), sorts them by `reported_on`, and returns three things: the newest one, the IDs of the older ones, and a status: `final` if the newest one has a number, `pending` if its number is still empty. This is my rule D9: a report dated on as_of counts, and the newest snapshot wins.
+- **Tricky input:** case_43, as_of **2026-03-24**, ad_41's delivery_820, success event `retained_eligible_fold8_switcher_order`.
+
+| record | count | reported | settles |
+|---|---|---|---|
+| outcome-report_1642 | empty (pending) | 2026-03-21 | 2026-03-23 |
+| outcome-report_1643 | 20 | **2026-03-24** (= as_of) | — |
+
+- **Result Claude actually got** (run with `.venv/bin/python` in S06):
+  `_snapshot -> outcome-report_1643 20 ['outcome-report_1642'] final`
+  So ad_41 has **20** finished results, and outcome-report_1642 is listed as an older snapshot.
+- **Why it is tricky:** the final report arrives exactly on the decision day. If the date filter used "before" (`<`) instead of "on or before" (`<=`), only the pending report would be left. Claude ran that too: `outcome-report_1642 None [] pending`. Then ad_41 would get nothing, although the worked answers do count reports dated on as_of (ab-test_32, secondary-report_581, ad-limit_01).
+- **How it is tested:** `test_case_43_snapshot_on_as_of_wins` in `code/tests/test_tools.py`. When Claude made the cutoff strict (`<`) in S06, this test failed.
+- **Try it yourself:** `.venv/bin/python code/tools.py case_43 get_performance` and look for `delivery_820`: its `primary` shows outcome-report_1643, count 20, `earlier_snapshots: ["outcome-report_1642"]`.

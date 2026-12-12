@@ -113,6 +113,30 @@ Decided in session S05 (b2-scorer), 2026-12-13. I picked it from three options (
 - Metric values and pass or fail results = `metric_primary_value`, `metric_secondary_value`, `metric_meets_limit` (and the two status fields).
 - Baseline (B1 stub, `scratch/stub_samples.csv`): dev 2/28 (case_13 and case_34, whose samples also fund nothing), holdout 0/9. Every other metric 0%.
 
+## D9. Report snapshot rule (dated on as_of, several snapshots)
+
+Decided in session S06 (b3-tools), 2026-12-13. I picked option A from three (A inclusive cutoff + latest snapshot wins, B strict cutoff, C A plus a same-day tie-break). I accepted the agent's recommendation; the reasons below are the agent's, not yet in my words.
+
+**My decision:** a report dated exactly on as_of counts (`<=`). When one delivery has several visible snapshots of the same event or metric, the one with the latest reported_on wins, even if an earlier one was pending.
+
+- Example: case_43 delivery_820. outcome-report_1642 (pending, reported 2026-03-21, settles 2026-03-23) and outcome-report_1643 (20, "final unique qualifying outcomes", reported 2026-03-24 = as_of). 1643 wins, so ad_41 has 20 outcomes.
+- Why: the samples count reports dated on as_of (ab-test_32, secondary-report_581, ad-limit_01). Option B would leave ad_41 pending and fund nothing, against them.
+- No same-day tie-break needed: outcome_reports and secondary_reports have `UNIQUE (delivery_id, event|metric, reported_on)`, so two snapshots cannot share a date.
+- Where it lives: `tools._snapshot()`, used by `Tools.get_performance()` for both outcome and secondary rows; the earlier snapshots are listed in `earlier_snapshots`. Test: `test_case_43_snapshot_on_as_of_wins`; a strict cutoff (`<`) makes it fail.
+- Dev check (S06): case_01 secondary-report_04 (pending, reported 2026-06-05 = as_of) is visible and is the latest snapshot for delivery_04; secondary-report_05 (0/28, 2026-06-08) is not. The sample reports ad_12 Seattle `pending`, `meets_limit: null`, which agrees.
+
+## D10. Ad-limit date rule
+
+Decided in session S06 (b3-tools), 2026-12-13. I picked option A from three (A both dates, B reported_on only, C effective_on only). I accepted the agent's recommendation; the reasons below are the agent's, not yet in my words.
+
+**My decision:** an ad limit is in force only if `reported_on <= as_of` AND `effective_on <= as_of`. Among those, per (scope, ad), the latest effective_on wins. This is plan.md N1, already in `data.py` (`ad_limits`, `limits_in_force`).
+
+- Example: case_50 (as_of 2026-01-27). ad-limit_11 ($42, reported and effective 2026-01-28) is not known yet; ad-limit_10 ($47, 2026-01-26) is in force over ad-limit_09 ($91, 2026-01-22).
+- Example: case_62. ad-limit_139 ($125) was reported 2026-10-07 but starts 2026-10-11, so it is not in force; ad-limit_140 ($62) caps ad_136.
+- Why not B: it would apply a limit that has not started (case_62). Why not C: it would use a limit nobody knew about at as_of. All three give $47 for case_50.
+- Where it lives: `data.Dataset.ad_limits()` / `limits_in_force()`, returned by `Tools.get_limits()` with the full reason text, `replaces` (older visible limits) and `blocks` ($0 or 0 capacity). Tests: `test_case_50_limit_in_force`, `test_case_62_blocking_and_not_yet_effective`.
+- Dev check (S06): case_01 ad-limit_01 ($55, ad_12 in scope_110) is reported and effective on as_of 2026-06-05, so it is in force; the sample books ad_12 Boston at exactly $55.
+
 ## plan.md §0: why I kept these lines
 
 Recorded in session S03 (plan), 2026-12-12. I did not write lines 8, 9 and 10 of §0 myself; they came from a draft and I kept them. My reasons, in my words (lightly edited for record IDs):
