@@ -51,3 +51,43 @@
 **2. What the code does.** The code owns every number and every money decision. It applies the *as_of* cutoff (only records known by the decision date count), checks which markets are eligible, applies the scope caps and ad limits, computes the metrics, checks the secondary limit and builds the *allocation* (which ad gets how many dollars in which market). Example, case_62: ad-limit_138 sets ad_135 to $0, so ad_135 gets nothing. ad-limit_139 ($125) was reported on as_of but only starts on 2026-10-11, so it is not in force yet. ad-limit_140 caps ad_136 at $62, below the $75 West Coast cap, so the code books ad_136 for $62 and leaves $63 unspent. The model sees this through the *compute_plan* tool, which returns the code's allocation. Then the *verifier* (code that checks the model's draft) compares the draft with the code. Every number must match a computed value or a quoted question fact. Every record ID must exist and be visible at as_of. Every funded market must be eligible, and the allocation must equal the code's. If the draft fails, the model gets one *retry* (a second try with the list of errors). If it still fails, we use the *fallback*: a plan built by the code alone, so the case still gets a correct answer.
 
 **3. Why we split it this way.** Plain code cannot read every question. 158 of the 500 questions have wording no other case shares, and some rules exist only in that wording. Example, case_326 and case_599: the same two ads cost exactly the same, $4.81 per cross-post in case_326 (45 each on $216.54). Only the question decides. case_326 requires "scheduled-post preview wording with checklist", which only ad_61's copy has. case_599 requires "calendar-first text proof with no checklist", which only ad_58's copy has. A model can read that wording and the ad copy; fixed rules in code would miss new phrasings. But the model should not set any number, because a small slip changes the answer. Example, case_59: the projected orders for ad_102 are 135 × 220 / 1024.2 = 28.998. The question says to round down, so the code uses 28 and gets net value 26.00. A model that rounds to 29 would report 31.75, a number with no record behind it. So the model reads and writes, the code calculates, and the verifier makes sure the two agree.
+
+## B1 skeleton
+
+*Drafted by Claude for me to study (session S04, 2026-12-13). These are not my own answers. I still need to say them in my own words.*
+
+### 1. What B1 does
+
+B1 reads the 500 client requests and the data files, keeps only the records that were known on each request's decision date, and writes one row per request to `output.csv`, but it does not decide anything yet: every row spends $0 and leaves the whole budget unallocated.
+
+Words:
+- **record**: one row in a data file, for example one report about one ad.
+- **as_of**: the decision date of a request. We may only use what was known on that day.
+- **unallocated**: money we do not give to any ad.
+
+### 2. One trap B1 handles: information from the future (T2), case_01
+
+- The request: case_01 decides on **2026-06-05** (as_of). The limit is "seven-day uninstall rate ≤ 10%". The **secondary metric** is this second number with a limit; the client wants the best result while staying under it.
+- The data: ad_12 in Seattle (scope_29, delivery_04) has two reports.
+  - **secondary-report_04**: reported 2026-06-05, numerator empty (NULL), settles 2026-06-08. **Settles** means the final number comes on that day. So on 2026-06-05 the result is **pending** (still waiting).
+  - **secondary-report_05**: 0 uninstalls out of 28, reported **2026-06-08**. This is after as_of.
+- Without the defence: the code would read secondary-report_05, see 0%, and think ad_12 Seattle is a perfect, safe ad. It might give it money. But on 2026-06-05 nobody knew that number yet. That is cheating with future data.
+- With the defence: the date filter hides secondary-report_05. ad_12 Seattle stays **pending**, so it gets no money in Seattle (DECISIONS.md D4). The worked answer (sample_output.csv) agrees: pending, `meets_limit: null`, and Seattle's $110 goes to ad_13 (secondary-report_03, 1/30 = 3.33%).
+- I checked it myself in a plain terminal: 5 reports in total, 4 visible.
+
+### 3. One function I can trace: `visible()`
+
+- **Where:** `code/data.py`, line 32.
+- **What it does:** it takes a list of records and a date (as_of). It keeps a record only if each of its date fields is **on or before** as_of. "On or before" (`<=`) is called **inclusive**: a report dated exactly on as_of still counts. For ad limits it checks two dates: `reported_on` (when we heard about the limit) and `effective_on` (when the limit starts).
+- **Why it matters:** every other step reads data through this one filter, so the "no future data" rule lives in one place.
+- **Tricky input:** case_50, as_of **2026-01-27**, the three ad limits for ad_01 in New York (scope_287). An **ad limit** is the most we may spend on one ad in one place.
+
+| limit | max spend | reported | effective | kept? |
+|---|---|---|---|---|
+| ad-limit_09 | $91 | 2026-01-22 | 2026-01-22 | yes |
+| ad-limit_10 | $47 | 2026-01-26 | 2026-01-26 | yes |
+| ad-limit_11 | $42 | 2026-01-28 | 2026-01-28 | no: one day after as_of |
+
+- **Result Claude actually got** (run with `.venv/bin/python` in S04): `visible: ['ad-limit_09', 'ad-limit_10']`. Then `limits_in_force()` (line 155) keeps the newest one by `effective_on`: `in force: ad-limit_10 47.0`. So the limit is **$47**, not $42.
+- **Why it is tricky:** the newest limit ($42) looks like the right one, but it arrived after the decision. The filter must drop it, and then the newest of the *remaining* limits ($47) wins.
+- **How it is tested:** `.venv/bin/python code/main.py --check` prints "case_50 visible ad limits: got 2, want 2", and `code/tests/test_data.py` has `test_case_50_counts_two_ad_limits`. When Claude switched the filter off in S04, the check got 3 and failed. So the test really catches the mistake.

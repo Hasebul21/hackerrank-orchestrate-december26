@@ -87,6 +87,22 @@ Decided in session S03 (plan), 2026-12-12.
 
 **My decision:** the agent runs on `anthropic/claude-sonnet-5.5` through OpenRouter. The model ID comes from `OPENROUTER_MODEL` and the key from `OPENROUTER_API_KEY`, both in the git-ignored `.env`. Price for the usage report: $2 per million input tokens and $10 per million output tokens.
 
+## D7. B1 baseline and run command
+
+Decided in session S04 (b1-skeleton), 2026-12-13. I picked it from three options (empty stub, data stub, naive cheapest-ad baseline). D6 stays reserved for the incentive formula (plan.md T16, §6).
+
+**My decision:** option 2, the data stub. Every row spends nothing (`allocations_json` `[]`, `unallocated_budget_usd` = `budget_usd`), but `main.py` loads each case's records through `data.visible()` and writes the visible counts into the rationale. Plus one check: case_50 must count 2 ad limits, not 3, because ad-limit_11 was reported after as_of. My reason: B1 tests the date filter early, and it still spends nothing.
+
+- Run command, from the repo root: `.venv/bin/python code/main.py` (all 500 scored rows) or `--cases case_50,case_01` (scored or sample IDs). `--check` runs the date-filter checks.
+- The case_50 check: ad-limit_09 ($91, 2026-01-22) and ad-limit_10 ($47, 2026-01-26) are visible; ad-limit_11 ($42, reported 2026-01-28) is not; ad-limit_10 is in force. In `main.py --check` and `code/tests/test_data.py`.
+- Proof the check bites: with the date filter switched off, `--check` gives 3 limits and ad-limit_11 in force, and exits 1.
+- Dev evidence (not a score; the baseline spends nothing): in 25 of the 28 dev cases the filter hides at least one secondary report. case_01: secondary-report_05 (0/28, reported 2026-06-08, after as_of 2026-06-05) is hidden, so ad_12 Seattle stays on secondary-report_04 (pending, settles 2026-06-08); the sample reports it `pending`, `meets_limit: null`. case_12: secondary-report_209 and _218 (0/13, 0/14, reported 2026-12-17, after as_of 2026-12-16) are hidden; the sample reports ad_52 in scope_46 and scope_101 as `pending`.
+
+Also added in S04 at my request (not in plan.md B1):
+- `code/validate.py`: checks an output CSV against dataset/output_json.md (header, LF, case IDs in input order, compact JSON, required fields and status values, budget balance). It accepts all 37 samples.
+- `code/llm.py`: OpenRouter client (stdlib) with the token ledger plan.md puts in agent.py. One JSON line per call in `.cache/ledger.jsonl`, priced with D5. The key is never written. One test call made (`--ping`): 18 + 4 tokens, $0.000076, matching OpenRouter's own cost.
+- `code/tests/`: 37 unittest tests, no network, run with `.venv/bin/python -m unittest discover -s code/tests -t code`.
+
 ## plan.md §0: why I kept these lines
 
 Recorded in session S03 (plan), 2026-12-12. I did not write lines 8, 9 and 10 of §0 myself; they came from a draft and I kept them. My reasons, in my words (lightly edited for record IDs):

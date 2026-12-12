@@ -2,7 +2,55 @@
 
 Recommends which ads to fund, where to run them and how to split each client's budget, one plan per row of `dataset/marketing_requests.csv`, written to `output.csv` at the repository root.
 
-Setup, usage and module notes are added in build step B1 (see plan.md).
+## Setup
+
+Python 3.9. From the repository root, with [uv](https://docs.astral.sh/uv/):
+
+```sh
+uv venv --python 3.9 .venv
+uv pip install --python .venv/bin/python -r code/requirements.txt
+```
+
+Without uv (this venv includes pip):
+
+```sh
+python3.9 -m venv .venv
+.venv/bin/python -m pip install -r code/requirements.txt
+```
+
+The only dependency is `imageio-ffmpeg==0.6.0`, which bundles its own ffmpeg for video frames, so nothing needs a system install. Calls to OpenRouter use the standard library. Copy `code/.env.example` to `.env` at the repository root and set the model ID and API key.
+
+## Reproduce output.csv
+
+One command, from the repository root:
+
+```sh
+.venv/bin/python code/main.py
+```
+
+It reads `dataset/` and writes `output.csv` at the repository root. Both default paths are resolved from `main.py`'s own folder, so the command also works from `code/` (`../.venv/bin/python main.py`). From an extracted `code.zip` (which has no `dataset/`), pass the kickoff inputs: `--dataset <path to dataset>`. Options: `--out <file>`, `--cases case_50,case_62` (scored or sample IDs), `--check` (date-filter self-checks).
+
+Checks, all with the project interpreter:
+
+```sh
+.venv/bin/python code/validate.py        # output.csv against the published contract
+.venv/bin/python -m unittest discover -s code/tests -t code   # tests, no network
+.venv/bin/python code/llm.py --ping      # one OpenRouter call, logged to .cache/ledger.jsonl
+```
+
+Status (build step B1): the run writes a baseline plan that spends nothing. Each row's rationale lists the records visible at the case's `as_of`.
+
+## How comparison results are used
+
+To be completed in build step B8. Only comparisons completed by `as_of` count. Every record is filtered by `data.visible()` (inclusive cutoff).
+
+## How the evaluator reviews decisions
+
+To be completed in build step B8.
+
+## Model cost and nondeterminism
+
+To be completed in build step B8 (runtime model `anthropic/claude-sonnet-5.5` through OpenRouter; see `evaluation/usage_report.md`).
 
 ## Interpretation: "running the solution through its API"
 
