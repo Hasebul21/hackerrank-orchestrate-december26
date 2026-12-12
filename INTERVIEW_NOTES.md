@@ -415,3 +415,67 @@ Words:
   - 15 ÷ 18 is less than one day, but it still takes one full day.
   - If each arm needed 19 recipients instead of 15, Claude got `delivery days = ceil(19 / 18) = 2` and `result = 2026-01-28 + 2 + 2 days = 2026-02-01`, so `fits_deadline` becomes **false**. Ordinary rounding would give 1 day and the wrong answer. In S09 that change made 1 test fail.
 - **Try it yourself:** from the repo root, run `.venv/bin/python -m unittest discover -s code/tests -t code -p "test_comparisons.py" -v`, or read DECISIONS.md D13, which has the same numbers for case_88 and case_50.
+
+## B7 model agent
+
+*Drafted by Claude for me to study (session S10, 2026-12-13). These are not my own answers. I still need to say them in my own words.*
+
+### 1. What B7 does
+
+The **runtime model** (the AI that runs inside our program, Claude Sonnet 5.5 on OpenRouter) uses our **tools** to read the brief, the reports and the ads, writes down the rules it finds in the question as **question facts** with an exact quote, and writes the text of the plan; the **verifier** then checks that every record ID, number, timestamp and quoted line in that text really comes from the data, and if the text still fails after **one retry**, we throw the model's text away and write the plan from code alone (the **fallback**).
+
+Words:
+- **runtime model**: not me and not the coding assistant, but the model our program calls while it plans each case.
+- **tool**: a small function the model may call, such as `get_performance` or `get_creative`. Each one returns only records from this case, up to as_of.
+- **question fact**: a value or rule that exists only in the question text, for example "$22 per qualifying unit for ad_09". The model must copy the words exactly, and code checks that they are really there.
+- **draft**: the model's text for one case: creative ideas, the words of the tests, evidence notes and the rationale.
+- **verifier**: code with no AI in it (`code/verify.py`). It says yes or no to a draft and names the rule that failed, for example "R2".
+- **retry**: the model gets the list of errors and one more try.
+- **fallback**: the row written only by code. It has the same money split and numbers, but plainer text and no evidence notes.
+- **My decision D14 (option A):** the model writes words; code writes every number. The money split, metrics and test costs come from `compute_plan`, and the model cannot change them.
+
+### 2. One trap B7 handles: values only in the question (T1), case_36
+
+- **The case:** case_36 (Target, net_value, budget $125, as_of 2026-12-16, late gift rate at or below 6%). The request row has **no** value per unit (`outcome_value_usd` is empty). The values exist only in the question: "The signed contribution terms published and effective on 2026-12-15 are $22 per qualifying unit for ad_09 and $25 for ad_11."
+- **The records:** both ads ran in scope_1379 for $1,340.64 each.
+  - ad_09: delivery_2372, outcome-report_4980 → 280 units; secondary-report_2383 → 3.61% (passes).
+  - ad_11: delivery_2373, outcome-report_4982 → 224 units; secondary-report_2384 → 3.85% (passes).
+- **What goes wrong without the defence:**
+  - With no fact, code cannot compute net value. Both ads are `unavailable`, nothing is funded and all $125 stay unallocated. Claude ran this and got `[] 125`.
+  - If the model could just "say" a value, it could invent one, and the money would follow a made-up number.
+- **The defence:** the model calls `record_question_fact` (`code/tools.py`, line 293). It is accepted only if the quote is found word for word in the question (or in an ad limit's reason), and only if the date it starts is not after as_of. Results Claude actually got:
+  - quote "$22 per qualifying unit for ad_09", effective 2026-12-15 → accepted
+  - quote "$25 for ad_11", effective 2026-12-15 → accepted
+  - then compute_plan: ad_09 = 280 × $22 − $1,340.64 = **$4,819.36**; ad_11 = 224 × $25 − $1,340.64 = **$4,259.36**. Both pass the 6% limit, and ad_09 is higher, so ad_09 gets all **$125** and $0 stays unallocated.
+  - a made-up quote "$28 per qualifying unit for ad_09" → refused: "quote not found verbatim in the question or an in-force limit reason"
+  - the right quote but effective 2026-12-17 → refused: "effective_on 2026-12-17 is after as_of 2026-12-16"
+- **Notice:** ad_11 has the higher price per unit ($25 > $22), but ad_09 wins because it delivered more units (280 vs 224). A quick look at the price alone gives the wrong answer.
+- **A gap Claude found while writing this (not fixed yet):** value **30** with the true quote "$22 per qualifying unit for ad_09" is **accepted**. The check makes sure the quote is in the question, but not that the number is in the quote. Test facts already have that second check (`check_test_fact`); unit_value does not yet.
+
+### 3. One function I can trace: `verify_draft()`
+
+- **Where:** `code/verify.py`, line 226 (line numbers as of S10).
+- **What it does:** it takes the model's draft, the code's plan and this case's tools, and returns a list of errors. An empty list `[]` means accepted. In order:
+  1. **S1**: the draft has the 4 parts with the right types.
+  2. **C1–C4**: each creative idea names one of the client's own ads (or none, for a new ad), talks about no part the ad does not have, puts timestamps on real video segment edges, and quotes real copy.
+  3. **K1–K3**: test text belongs to a test the code wrote, lists every changed element, and the switch rule names the secondary limit.
+  4. **Evidence**: each `source_id` is a record this case could see at as_of.
+  5. **T1–T3**: the rationale has the D13 sentence when there is one, says what would change the plan when money is left over or a result is pending, and is short.
+  6. **R1 and R2**, on every piece of text: each record ID must be visible, and each number must come from the data.
+- **How R2 decides if a number is allowed:** it collects every number in the records, the question and the plan. It also allows, inside one record, one number divided by another, as a percent, minus another, or plus another (for example 29 ÷ 549 × 100 = 5.28). It allows the same between the plan's main numbers (for example $9.00 − $6.00 = $3). Dates, timestamps and record IDs are taken out first. A number may be rounded to the decimals written ("3.3%" for 1/30 = 3.33%).
+- **Tricky input:** case_01. Take the sample's own text, add "A cheaper passing Seattle ad would change the plan.", and then add one sentence with a number the code never computed.
+- **Results Claude actually got** (run with `.venv/bin/python` in S10):
+  ```
+  A  sample text + change sentence            -> []
+  B  + "Seattle video costs $7.25 per order." -> ['R2 rationale: number(s) 7.25 match no computed or record value; copy numbers from compute_plan or the tool results']
+  C  + "... $6.00 per order at 3.3% uninstalls." -> []
+  D  + "Boston text costs $3 more per order than the video." -> []
+  ```
+- **Why it is tricky:**
+  - $7.25 *looks* like a believable cost, but no record gives it. The real Seattle video cost is $90 ÷ 15 = $6.00.
+  - "3.3%" is not written anywhere, but it is 1 uninstall ÷ 30 installs (secondary-report_03) rounded, so it is allowed.
+  - "$3 more" is a difference of two plan numbers ($9.00 − $6.00), so it is allowed.
+  - The rule only checks that a number *can be made* from the data. It does not check that the sentence uses it correctly. "Video costs $9.00" would pass, even though $9.00 is the text ad's cost.
+- **Other rejections on the same case:** adding `secondary-report_05` as evidence gives **R1**, because it is reported 2026-06-08, after as_of 2026-06-05. Removing the "would change the plan" sentence gives **T2** ("$15 unallocated").
+- **How it is tested:** `code/tests/test_verify.py` (14 tests). In S10 Claude made a copy of the code where R2 never fires, and 2 tests failed.
+- **Try it yourself:** from the repo root, run `.venv/bin/python -m unittest discover -s code/tests -t code -p "test_verify.py" -v`, or read DECISIONS.md D14.

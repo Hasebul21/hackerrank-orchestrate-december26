@@ -128,9 +128,13 @@ class AllocateTest(unittest.TestCase):
                          [("ad_41", "scope_333", 160)])
 
     def test_min_outcomes_removes_small_ads(self):
-        fact = dict(kind="min_outcomes", value=1000,
-                    quote="Require at least 9 confirmed outcomes before funding an unproven option")
-        p = self.plan("case_43", [fact])
+        # Tests the B5 filter, not the quote check: since S10 a 1000 with a quote
+        # that says 9 is refused by record_question_fact, so the fact goes straight
+        # into the accepted facts here.
+        t = Tools(self.ds, self.req["case_43"])
+        t.facts.append(dict(kind="min_outcomes", value=1000, quote="(filter test)",
+                            found_in="question", ad_id=None, scope_id=None, effective_on=None))
+        p = t.compute_plan()
         self.assertEqual(p["allocations"], [])
         self.assertEqual(p["unallocated_budget_usd"], 160)
 

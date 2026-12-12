@@ -125,13 +125,18 @@ class ToolsTest(unittest.TestCase):
         self.assertIn("calendar", c["copy"])
         self.assertIn("error", self.tools("case_326").get_creative("ad_999"))
 
-    def test_ad_13_frames_at_segment_starts(self):  # D2
+    def test_ad_13_frames_at_segment_midpoints(self):  # D2, changed in S10
+        # A frame at a segment's start can still show the previous shot: at 4.0 s
+        # ad_13 shows "Order ahead in the app", while video-segment_473 (4-7.8 s)
+        # is the pickup-time selector. Midpoints: 1.5, 3.5, 5.9, 8.9025 -> 8.902 s.
         tmp = tempfile.mkdtemp()
         try:
             c = self.tools("case_34", frames_dir=tmp).get_creative("ad_13", images=True)
-            self.assertEqual([(i["time_s"], i["segment_ids"]) for i in c["images"]],
-                             [(0.0, ["video-segment_443"]), (3.0, ["video-segment_444"]),
-                              (4.0, ["video-segment_473"]), (7.8, ["video-segment_474"])])
+            self.assertEqual([(i["time_s"], i["segment_ids"], i["segment_s"]) for i in c["images"]],
+                             [(1.5, ["video-segment_443"], [0.0, 3.0]),
+                              (3.5, ["video-segment_444"], [3.0, 4.0]),
+                              (5.9, ["video-segment_473"], [4.0, 7.8]),
+                              (8.902, ["video-segment_474"], [7.8, 10.005])])
             for i in c["images"]:
                 self.assertGreater(os.path.getsize(i["file"]), 1000)
         finally:
@@ -147,6 +152,46 @@ class ToolsTest(unittest.TestCase):
                                                          "$22 for each arm")  # B6 shape
         self.assertEqual(lim["fact"]["found_in"], "ad-limit_10")
         self.assertEqual(len(t.compute_plan()["question_facts"]), 1)
+
+    def test_unit_value_must_be_written_in_its_quote(self):  # T1, case_36 (S10 gap)
+        t = self.tools("case_36")
+        q09 = "$22 per qualifying unit for ad_09"
+        ok = t.record_question_fact("unit_value", 22, q09, ad_id="ad_09", effective_on="2026-12-15")
+        self.assertTrue(ok["accepted"])
+        # The quote is really in the question, but it says $22, not $30.
+        bad = t.record_question_fact("unit_value", 30, q09, ad_id="ad_09")
+        self.assertFalse(bad["accepted"])
+        self.assertIn("30 is not written in the quote", bad["error"])
+        # A quote about ad_11 cannot set ad_09's value.
+        wrong_ad = t.record_question_fact("unit_value", 25, "$25 for ad_11", ad_id="ad_09")
+        self.assertFalse(wrong_ad["accepted"])
+        self.assertIn("names ad_11, not ad_09", wrong_ad["error"])
+        for value in (True, "22", None):
+            self.assertFalse(t.record_question_fact("unit_value", value, q09,
+                                                    ad_id="ad_09")["accepted"], value)
+        self.assertEqual([f["value"] for f in t.facts], [22])
+        plan = t.compute_plan()
+        self.assertEqual([r["primary"]["value"] for r in plan["decision_metrics"]
+                          if r["ad_variant_id"] == "ad_09"], [4819.36])
+
+    def test_min_outcomes_must_be_written_in_its_quote(self):  # case_43 (S10 gap)
+        t = self.tools("case_43")
+        quote = "Require at least 9 confirmed outcomes"
+        self.assertTrue(t.record_question_fact("min_outcomes", 9, quote)["accepted"])
+        # The quote is really in the question, but it says 9, not 500.
+        bad = t.record_question_fact("min_outcomes", 500, quote)
+        self.assertFalse(bad["accepted"])
+        self.assertIn("500 is not written in the quote", bad["error"])
+        for value in (True, 0, -9, 9.5, "9", None):
+            self.assertFalse(t.record_question_fact("min_outcomes", value, quote)["accepted"],
+                             value)
+        self.assertEqual([f["value"] for f in t.facts], [9])
+        # A percent or a dollar amount is not a count of outcomes.
+        from tools import check_min_outcomes
+        self.assertIsNone(check_min_outcomes(9, quote))
+        self.assertIsNone(check_min_outcomes(2, "at least two confirmed outcomes"))
+        self.assertIn("not written", check_min_outcomes(40, "at least $40 of media per arm"))
+        self.assertIn("not written", check_min_outcomes(90, "The audited rate must be at least 90%."))
 
     def test_dispatch_and_schemas(self):
         t = self.tools("case_01")

@@ -8,6 +8,7 @@ Usage (from the repo root):
     .venv/bin/python code/main.py                  # all scored cases
     .venv/bin/python code/main.py --cases case_01  # one case (scored or sample)
     .venv/bin/python code/main.py --check          # date-filter checks only
+    .venv/bin/python code/main.py --agent --cases case_01,case_03   # runtime model (B7)
 """
 import argparse
 import os
@@ -16,6 +17,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import agent  # noqa: E402
+import llm  # noqa: E402
 from data import Dataset, DatasetNotFound  # noqa: E402
 from tools import Tools  # noqa: E402
 import writer  # noqa: E402
@@ -24,36 +27,13 @@ DEFAULT_DATASET = os.path.normpath(os.path.join(HERE, "..", "dataset"))
 DEFAULT_OUT = os.path.normpath(os.path.join(HERE, "..", "output.csv"))
 
 
-def code_rationale(plan):
-    """Code-only rationale from the booking steps (B5). The model writes the
-    client-facing one in B7; this stays as the fallback."""
-    parts = ["%s in %s $%s (stopped by %s)" % (s["ad_variant_id"], s["scope_id"], s["usd"],
-                                                s["stopped_by"])
-             for s in plan["booking_steps"] if s["usd"]]
-    text = ("Booked " + "; ".join(parts) + "." if parts else "No ad passes, so nothing is booked.")
-    if plan["unallocated_budget_usd"]:
-        text += " $%s stays unallocated: no other passing ad has room." % plan["unallocated_budget_usd"]
-    if plan.get("rationale_sentence"):  # D13: what to test when the question did not ask
-        text += " " + plan["rationale_sentence"]
-    return text
-
-
 def stub_row(ds, request):
     """Code-only plan: computed metrics (B4), allocation (B5), comparisons (B6)."""
     counts = ds.visible_counts(request)
     summary = ", ".join("%s %d" % (k.replace("_", " "), v) for k, v in counts.items())
     plan = Tools(ds, request).compute_plan()
-    return {
-        "case_id": request["case_id"],
-        "allocations_json": plan["allocations"],
-        "unallocated_budget_usd": plan["unallocated_budget_usd"],
-        "decision_metrics_json": plan["decision_metrics"],
-        "creative_recommendations_json": [],
-        "comparisons_json": plan["comparisons"],
-        "evidence_refs_json": [],
-        "rationale": "%s Records visible at as_of %s: %s."
-                     % (code_rationale(plan), request["as_of"], summary),
-    }
+    return agent.code_row(request, plan, "%s Records visible at as_of %s: %s."
+                          % (agent.code_rationale(plan), request["as_of"], summary))
 
 
 def run_checks(ds):
@@ -106,6 +86,32 @@ def ds_latest_outcome(ds, request, delivery_id):
     return latest[(delivery_id, request["success_event"])]["count"] if latest else None
 
 
+def run_agent(ds, chosen, args):
+    """B7: one agent loop per case, in input order. Prints one line per case and
+    the run's ledger totals."""
+    import time
+    run_id = args.run_id or time.strftime("%Y%m%dT%H%M%S")
+    purpose = "agent run " + run_id
+    rows, started = [], time.time()
+    for r in chosen:
+        out = agent.run_case(ds, r, trace_dir=args.traces, purpose=purpose)
+        t = out["trace"]
+        rows.append(out["row"])
+        print("%s: %d call(s), %d+%d tokens, $%.4f, %.0f s, verifier %s%s"
+              % (r["case_id"], len(t["calls"]), t["tokens"]["prompt"], t["tokens"]["completion"],
+                 t["cost_usd"], t["seconds"],
+                 "/".join("ok" if not v["errors"] else "%d err" % len(v["errors"])
+                          for v in t["verifier"]) or "none",
+                 ", FALLBACK (%s)" % t["fallback_reason"] if t["fallback"] else ""))
+    writer.write_rows(args.out, rows)
+    s = agent.ledger_summary(llm.DEFAULT_LEDGER, purpose)
+    print("wrote %d row(s) to %s in %.0f s" % (len(rows), args.out, time.time() - started))
+    print("ledger (%s): %d calls (%d failed), %d input + %d output tokens, $%.4f (OpenRouter "
+          "reports $%.4f)" % (purpose, s["calls"], s["failed_calls"], s["prompt_tokens"],
+                              s["completion_tokens"], s["cost_usd"], s["openrouter_cost_usd"]))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dataset", default=DEFAULT_DATASET,
@@ -114,6 +120,12 @@ def main(argv=None):
     parser.add_argument("--cases", default="",
                         help="comma-separated case IDs, scored or sample; default: all scored")
     parser.add_argument("--check", action="store_true", help="run the B1 date-filter checks")
+    parser.add_argument("--agent", action="store_true",
+                        help="run the runtime model agent (B7); default is the code-only plan")
+    parser.add_argument("--traces", default=agent.DEFAULT_TRACE_DIR,
+                        help="agent trace folder (default: %(default)s)")
+    parser.add_argument("--run-id", default=None,
+                        help="tag for this run's ledger lines (default: a timestamp)")
     args = parser.parse_args(argv)
 
     try:
@@ -136,10 +148,12 @@ def main(argv=None):
             chosen = [r for r in requests if r["case_id"] in set(wanted)]
         else:
             chosen = [r for r in requests if r["split"] == "scored"]
-        rows = [stub_row(ds, r) for r in chosen]
-        writer.write_rows(args.out, rows)
-        print("wrote %d row(s) to %s" % (len(rows), args.out))
-        return 0
+        if not args.agent:
+            rows = [stub_row(ds, r) for r in chosen]
+            writer.write_rows(args.out, rows)
+            print("wrote %d row(s) to %s" % (len(rows), args.out))
+            return 0
+        return run_agent(ds, chosen, args)
     finally:
         ds.close()
 

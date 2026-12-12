@@ -211,7 +211,8 @@ def read_csv(path):
         return {row["case_id"]: row for row in csv.DictReader(fh)}
 
 
-def score_file(output_path, expected_path, split_names):
+def score_file(output_path, expected_path, split_names, cases=None):
+    """cases: optional subset of case IDs inside the split (e.g. the 5 B7 dev cases)."""
     expected, actual = read_csv(expected_path), read_csv(output_path)
     all_split = set(SPLIT["dev"]) | set(SPLIT["holdout"])
     if all_split != set(expected):
@@ -219,7 +220,8 @@ def score_file(output_path, expected_path, split_names):
                          % sorted(all_split ^ set(expected)))
     out = {}
     for name in split_names:
-        out[name] = [score_case(expected[c], actual.get(c)) for c in SPLIT[name]]
+        out[name] = [score_case(expected[c], actual.get(c)) for c in SPLIT[name]
+                     if cases is None or c in cases]
     return out
 
 
@@ -249,6 +251,8 @@ def main(argv=None):
     parser.add_argument("--output", required=True, help="output CSV to score")
     parser.add_argument("--expected", default=os.path.join(ROOT, "dataset", "sample_output.csv"))
     parser.add_argument("--split", choices=("dev", "holdout", "all"), default="dev")
+    parser.add_argument("--cases", default="",
+                        help="comma-separated subset of the split's case IDs (default: all)")
     parser.add_argument("--show-fails", action="store_true",
                         help="print the allocation diff of each case that misses the headline")
     args = parser.parse_args(argv)
@@ -257,7 +261,8 @@ def main(argv=None):
             print("error: file not found: %s" % path, file=sys.stderr)
             return 2
     names = ("dev", "holdout") if args.split == "all" else (args.split,)
-    print(report(score_file(args.output, args.expected, names), args.show_fails))
+    cases = set(c.strip() for c in args.cases.split(",") if c.strip()) or None
+    print(report(score_file(args.output, args.expected, names, cases), args.show_fails))
     return 0
 
 

@@ -58,6 +58,47 @@ def _snapshot(rows, value_field):
                                                         else "final")
 
 
+def check_unit_value(value, quote, ad_id=None):
+    # type: (object, str, Optional[str]) -> Optional[str]
+    """None if a unit_value fact is backed by its quote; else the error (T1, S10).
+
+    The value must be a number written in the quote ($22 for "$22 per qualifying
+    unit for ad_09"); a negative value also needs a minus sign or the word
+    negative. If the fact names an ad and the quote names any ad, the quote must
+    name that ad, so "$25 for ad_11" cannot set ad_09's value (case_36).
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "unit_value value must be a number"
+    if not comparisons._mentions_number(quote, abs(value)):
+        return "unit_value %s is not written in the quote" % value
+    if value < 0 and not re.search(r"[-−]\s*\$?\s*\d|\bnegative\b", quote, re.I):
+        return "unit_value %s is negative but the quote has no minus sign" % value
+    named = sorted(set(re.findall(r"\bad_\d+\b", quote)))
+    if ad_id and named and ad_id not in named:
+        return "the quote names %s, not %s" % (", ".join(named), ad_id)
+    return None
+
+
+def check_min_outcomes(value, quote):
+    # type: (object, str) -> Optional[str]
+    """None if a min_outcomes fact is backed by its quote; else the error (S10).
+
+    The value must be a whole number of at least 1, written in the quote as a
+    count: digits not after "$" and not before "%", or a number word ("two").
+    case_43: "Require at least 9 confirmed outcomes" gives 9, never 500; "at
+    least $40 of media per arm" and "at least 90%" give no count.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return "min_outcomes value must be a whole number of at least 1"
+    for m in re.finditer(r"(?<![\d.$])(\d+(?:\.\d+)?)(?![\d.]*\s*%)", quote):
+        if float(m.group(1)) == value:
+            return None
+    word = comparisons._NUMBER_WORDS.get(value)
+    if word and re.search(r"\b%s\b" % word, quote, re.I):
+        return None
+    return "min_outcomes %s is not written in the quote as a count" % value
+
+
 class Tools(object):
     def __init__(self, ds, request, frames_dir=DEFAULT_FRAMES_DIR):
         # type: (Dataset, Dict, str) -> None
@@ -238,8 +279,9 @@ class Tools(object):
 
         Missing copy, CTA or media come back as null and are listed in
         `missing` (T7). With images=True, static images are returned as image
-        files and videos as one frame per segment start (D2: ad_13 -> 0, 3, 4,
-        7.8 s); a video without segments gets 0 s and its midpoint.
+        files and videos as one frame per segment midpoint (D2, changed in S10:
+        ad_13 -> 1.5, 3.5, 5.9, 8.902 s), each with its segment bounds; a video
+        without segments gets 0 s and its midpoint.
         """
         ad = self._ads.get(ad_id)
         if ad is None:
@@ -275,18 +317,26 @@ class Tools(object):
                 continue
             full = os.path.join(self.ds.root, m["path"])
             if m["kind"] == "image":
-                out.append({"file": full, "source": m["path"], "time_s": None, "segment_ids": []})
+                out.append({"file": full, "source": m["path"], "time_s": None, "segment_ids": [],
+                            "segment_s": None})
             elif m["kind"] == "video":
-                starts = {}  # type: Dict[int, List[str]]
+                # D2 (changed in S10): one frame at each segment's midpoint, because a
+                # frame at the start can still show the previous shot (case_34 ad_13
+                # at 4.0 s). Same bounds on several deliveries share one frame.
+                mids = {}  # type: Dict[tuple, List[str]]
                 for s in segments:
-                    starts.setdefault(s["segment_start_ms"], []).append(s["segment_report_id"])
-                if not starts:
-                    starts = {0: [], int(video_duration_s(full) * 500): []}
-                for ms in sorted(starts):
+                    key = (s["segment_start_ms"], s["segment_end_ms"])
+                    mids.setdefault(key, []).append(s["segment_report_id"])
+                if not mids:
+                    mids = {(0, 0): [], (int(video_duration_s(full) * 500),) * 2: []}
+                for start, end in sorted(mids):
+                    ms = (start + end) // 2
                     frame = extract_frame(full, ms, self.frames_dir, ad_id)
                     if frame:
                         out.append({"file": frame, "source": m["path"], "time_s": ms / 1000.0,
-                                    "segment_ids": starts[ms]})
+                                    "segment_ids": mids[(start, end)],
+                                    "segment_s": ([start / 1000.0, end / 1000.0]
+                                                  if mids[(start, end)] else None)})
         return out
 
     # ---- question facts and the plan ---------------------------------------
@@ -308,6 +358,14 @@ class Tools(object):
                         % ", ".join(BOUND_KEYS)}
         if kind in TEST_FACTS:
             err = comparisons.check_test_fact(kind, value, _norm(quote))
+            if err:
+                return {"accepted": False, "error": err}
+        if kind == "unit_value":
+            err = check_unit_value(value, _norm(quote), ad_id)
+            if err:
+                return {"accepted": False, "error": err}
+        if kind == "min_outcomes":
+            err = check_min_outcomes(value, _norm(quote))
             if err:
                 return {"accepted": False, "error": err}
         q = _norm(quote)
