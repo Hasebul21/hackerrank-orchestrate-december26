@@ -292,3 +292,60 @@ Words:
 - **Why it is tricky:** the secondary rate passes, so the ad looks safe. But its main result is not ready on the decision day. This is my pending rule (D4): we do not count it and do not fund it, even though it arrives one day after the deadline. The real counts (outcome-report_5214 and _5216, reported 2026-09-01) are not in the refs at all, because they are after as_of. The other ad, ad_131, has a finished result ($11.20 per result, 8.89% ≤ 10%), so it gets the $120 in B5.
 - **How it is tested:** `test_case_58_pending_primary_is_null_not_counted` in `code/tests/test_metrics.py`. When Claude made the code ignore "pending" in S07, 7 tests failed, this one included.
 - **Try it yourself:** `.venv/bin/python code/tools.py case_58 compute_plan` and look for `ad_184` in `decision_metrics`.
+
+## B5 allocation decision
+
+*Drafted by Claude for me to study. The wording is not mine.*
+
+### 11. When two or more ads pass, how do we rank them and split the money?
+**Who decided:** Claude recommended option A, I accepted.
+**Decision:** rank every passing (ad, market) pair and fill the best one first. When it reaches its limit, the next passing ad gets the room left in that market.
+**Why:** It gives the best ad as much as its limit allows without wasting the rest. The build session reported that it matches case_01, case_12 and case_26, and that "one winner per market" misses case_26. It never goes over a limit or the budget.
+**Honest note:** case_16 is a holdout case and was also looked at for this choice, so its score is not a fully fresh test. I base the choice on the dev cases.
+
+## B5 allocation
+
+*Drafted by Claude for me to study (session S08, 2026-12-13). These are not my own answers. I still need to say them in my own words.*
+
+### 1. What B5 does
+
+B5 puts every **passing** ad in order from most to least **efficient**, then gives money to the best one first, up to the smallest of its three limits (the market's cap, the ad's own limit, the budget left), moves on to the next ad, and leaves as **unallocated** any money that no passing ad has room for.
+
+Words:
+- **passing ad**: an ad in an eligible market whose main result is ready (confirmed or projected) and whose secondary rate stays within the client's limit (`meets_limit` = true). Pending and failing ads never get money (D4).
+- **efficient**: gets more for each dollar. For cost per result, the lowest cost wins; for net value, the most net value per dollar of past spend; for number of results, the most results per dollar.
+- **market cap** (`max_spend_usd` in case_scopes): the most money one market may get in total, for all its ads together. Empty (NULL) means no cap.
+- **ad limit** (a row in ad_limits): the most money one ad may get in one market, e.g. because stock is short. A $0 limit blocks the ad.
+- **unallocated**: money we do not spend. allocations + unallocated must always equal the budget (the **sum rule**).
+
+### 2. One trap B5 handles: filling the rest of a market after the best ad reaches its limit (D12), case_26
+
+- The request: case_26 (JBL Soundgear Clips, budget **$162**, as_of 2026-07-23). The primary is **cost per order** (lower is better). The secondary is the return rate, **at most 12%**. Two markets can get money: Florida (scope_70, cap **$105**) and California (scope_113, cap **$87**). Osaka and Cape Town are not eligible.
+- The data. Only passing ads are listed, best first. ad_121 is cheaper still, but fails in both states (18.18% and 17.39%). ad_117 in California and ad_118 in Florida are pending: their reports settle 2026-07-24, one day after as_of.
+
+| rank | ad, market | spend / orders (records) | cost per order | return rate (record) | ad limit |
+|---|---|---|---|---|---|
+| 1 | ad_120 Florida | $72 / 16 (delivery_430, outcome-report_860) | $4.50 | 5.88% (secondary-report_480) | **$25** (ad-limit_06: "stock supports only $25") |
+| 2 | ad_120 California | $82 / 17 (delivery_422, outcome-report_844) | $4.82 | 5.56% (secondary-report_471) | none |
+| 3 | ad_118 California | $56 / 11 (delivery_424, outcome-report_848) | $5.09 | 8.33% (secondary-report_474) | none |
+| 4 | ad_117 Florida | $64 / 9 (delivery_432, outcome-report_864) | $7.11 | 10.0% (secondary-report_483) | none |
+
+- **Without the defence (one option is "one winner per market"):** Florida's winner is ad_120, and it can take only $25 because of its stock limit. California's winner takes $87. Total $112, so **$50 stays unspent**, even though Florida still has $80 of room and ad_117 passes the return limit. A second wrong way is to ignore the ad limit: ad_120 would then take far more than $25 in Florida, which breaks the stock note (ad-limit_06).
+- **With the defence (my decision D12):** after ad_120 stops at $25 in Florida, the code moves down the list. ad_120 California gets $87 (cap full). ad_118 California gets $0 because that cap is already used. ad_117 Florida gets the last **$50** (only $50 of the budget is left). Total 25 + 87 + 50 = **$162**, unallocated **$0**, the same as the sample answer.
+- **How it is tested:** `test_case_26_next_ad_fills_the_scope` in `code/tests/test_allocate.py`. In S08 Claude made a copy of the code that funds only one winner per market. Three tests failed, this one included.
+- **Check it yourself:** the read-only sqlite3 commands are in DECISIONS.md D12 ("Dev check (S08)").
+
+### 3. One function I can trace: `book()`
+
+- **Where:** `code/allocate.py`, line 163 (line numbers as of S08). The ranking before it is done by `candidates()` (line 108, which ads pass and why the others are dropped) and `rank_key()` (line 153, the order: efficiency, then the tie rule D3).
+- **What it does:** it takes the passing ads already in order, the cap of each market, and the budget. It goes down the list once. Each ad gets the **smallest** of three numbers: the budget left, the market cap left, and the ad's own limit. It writes down which of the three stopped it (`stopped_by`). Then it lowers the budget and the market cap by that amount. Money is counted in whole **cents** (integers), so adding never gives results like 0.30000000004.
+- **Tricky input:** case_01 (budget $180). `candidates()` keeps two ads and drops two:
+  - kept, in order: ad_13 Seattle (scope_29, $6.00), then ad_12 Boston (scope_110, $9.00, ad-limit_01 = $55)
+  - dropped: ad_13 Boston ("secondary 12.0 <= 10 fails") and ad_12 Seattle ("secondary pending")
+  - market caps: Seattle $110, Boston $70
+- **Result Claude actually got** (run with `.venv/bin/python` in S08):
+  1. ad_13 Seattle: smallest of budget 180, Seattle cap 110 → **$110**, `stopped_by` "scope cap scope_29"
+  2. ad_12 Boston: smallest of budget 70, Boston cap 70, ad limit 55 → **$55**, `stopped_by` "ad limit ad-limit_01"
+  3. unallocated: **$15**
+- **Why it is tricky:** Boston's market cap is $70, so it looks like $15 of room is wasted. But the only other ad in Boston, ad_13, fails the uninstall limit (12% > 10%). Seattle's other ad, ad_12, is still pending. So no passing ad has room for the last $15, and it stays unspent. That is plan.md §0 line 10: money without evidence stays unspent. The sample answer is the same: $55, $110, $15.
+- **Try it yourself:** `.venv/bin/python code/tools.py case_01 compute_plan` and look at `booking_steps`, `not_funded` and `unallocated_budget_usd`.

@@ -24,21 +24,33 @@ DEFAULT_DATASET = os.path.normpath(os.path.join(HERE, "..", "dataset"))
 DEFAULT_OUT = os.path.normpath(os.path.join(HERE, "..", "output.csv"))
 
 
+def code_rationale(plan):
+    """Code-only rationale from the booking steps (B5). The model writes the
+    client-facing one in B7; this stays as the fallback."""
+    parts = ["%s in %s $%s (stopped by %s)" % (s["ad_variant_id"], s["scope_id"], s["usd"],
+                                                s["stopped_by"])
+             for s in plan["booking_steps"] if s["usd"]]
+    text = ("Booked " + "; ".join(parts) + "." if parts else "No ad passes, so nothing is booked.")
+    if plan["unallocated_budget_usd"]:
+        text += " $%s stays unallocated: no other passing ad has room." % plan["unallocated_budget_usd"]
+    return text
+
+
 def stub_row(ds, request):
-    """B4: computed decision_metrics; the allocation still spends nothing (B5)."""
+    """Code-only plan: computed metrics (B4) and allocation (B5)."""
     counts = ds.visible_counts(request)
     summary = ", ".join("%s %d" % (k.replace("_", " "), v) for k, v in counts.items())
     plan = Tools(ds, request).compute_plan()
     return {
         "case_id": request["case_id"],
-        "allocations_json": [],
-        "unallocated_budget_usd": request["budget_usd"],
+        "allocations_json": plan["allocations"],
+        "unallocated_budget_usd": plan["unallocated_budget_usd"],
         "decision_metrics_json": plan["decision_metrics"],
         "creative_recommendations_json": [],
         "comparisons_json": [],
         "evidence_refs_json": [],
-        "rationale": "B1 baseline: no spend. Records visible at as_of %s: %s."
-                     % (request["as_of"], summary),
+        "rationale": "%s Records visible at as_of %s: %s."
+                     % (code_rationale(plan), request["as_of"], summary),
     }
 
 

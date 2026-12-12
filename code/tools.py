@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 from typing import Dict, List, Optional
 
+import allocate
 import metrics
 from data import Dataset, latest_report
 
@@ -323,12 +324,15 @@ class Tools(object):
         return {"accepted": True, "fact": fact}
 
     def compute_plan(self):
-        """B4: decision_metrics from metrics.decision_rows (code owns every number).
-        The allocation is still the stub (spends nothing) until B5; comparisons B6."""
-        rows = metrics.decision_rows(self.get_performance(), self.req, self.facts,
-                                     self.get_limits()["limits"])
-        return {"stub_allocation": True, "allocations": [],
-                "unallocated_budget_usd": self.req["budget_usd"],
+        """decision_metrics (B4, metrics.decision_rows) and the allocation (B5,
+        allocate.allocate; D12). Code owns every number. Comparisons: B6."""
+        limits = self.get_limits()["limits"]
+        rows = metrics.decision_rows(self.get_performance(), self.req, self.facts, limits)
+        plan = allocate.allocate(rows, self.req, self.ds.scopes(self.case_id), limits, self.facts)
+        return {"allocations": plan["allocations"],
+                "unallocated_budget_usd": plan["unallocated_budget_usd"],
+                "booking_steps": plan["steps"], "ranking": plan["ranking"],
+                "not_funded": plan["dropped"],
                 "decision_metrics": [r["row"] for r in rows],
                 "metric_basis": [dict(r["basis"], refs=r["refs"]) for r in rows],
                 "question_facts": self.facts}

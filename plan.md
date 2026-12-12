@@ -109,9 +109,9 @@ Modules (code/), about 2,650 lines of Python 3.9 in total: data.py 250, tools.py
 
 **B5 allocation (90 min).** Goal: allocations and unallocated budget equal the samples. Files: allocate.py.
 - allocate.py takes the question facts from compute_plan: minimum outcome count (case_43 "at least 9"; 40 scored cases use this phrase, none drops an ad at the S03 check, so it is a guard), required wording (case_326, case_599), per-unit value (case_36), secondary bounds (case_642, case_643).
-- Winner per scope = best primary among meets_limit true and any question filters. Cap = min(scope cap, ad limit in force, budget left). Booking order across scopes: higher value per dollar first (D1 step 2), tie rule per D3. Pending ads are never funded (D4). Full-budget reservation cases (N9, §6 incentive formula): at most one, only if net value > 0.
+- Rank and fill (D12, S08; replaces "one winner per scope"): every passing (ad, scope) pair (meets_limit true, question filters applied) is ranked by efficiency: lowest cost per outcome, highest net value per dollar (D1 step 2), most outcomes per dollar. Fill in that order; room = min(scope cap left, ad limit in force, budget left). When the best ad hits its ad limit, the next passing ad fills the rest of that scope (case_26: ad_117 Florida $50 after ad_120 stops at $25). Tie rule per D3. Pending ads are never funded (D4). Full-budget reservation cases (N9, §6 incentive formula): at most one, only if net value > 0.
 - Traps: T2, T5a-c, T19, N1, N5, N12.
-- Done when: allocation and unallocated exact match on ≥ 26 of 28 dev cases (no sample needs a question fact for its allocation); case_01 = 55/110/15, case_12 = 75/50/0, case_13 = []/200; sum rule holds in every row. With hand-written facts on scored cases: case_326 → ad_61 $135 and case_599 → ad_58 $135 (wording); case_36 → ad_09 $125 (per-unit value); case_642 → ad_191 $140 and case_643 → no money to ad_191 (worst case 3% > 2%); case_43 → ad_41 $160 with "at least 9" applied and nothing changed.
+- Done when: allocation and unallocated exact match on ≥ 26 of 28 dev cases (no sample needs a question fact for its allocation); case_01 = 55/110/15, case_12 = 75/50/0, case_13 = []/200, case_26 = 25/87/50/0; sum rule holds in every row. With hand-written facts on scored cases: case_326 → ad_61 $135 and case_599 → ad_58 $135 (wording); case_36 → ad_09 $125 (per-unit value); case_642 → ad_191 $140 and case_643 → no money to ad_191 (worst case 3% > 2%); case_43 → ad_41 $160 with "at least 9" applied and nothing changed.
 
 **B6 comparisons (75 min).** Goal: analyzed and proposed comparisons. Files: comparisons.py.
 - Analyzed only when an ab_tests comparison on the case's deliveries is visible at as_of. Arms with several deliveries are pooled (N8). `varied` lists every changed element (T14).
@@ -142,7 +142,7 @@ Modules (code/), about 2,650 lines of Python 3.9 in total: data.py 250, tools.py
 
 ## 5. Evaluation (dev/holdout split, metrics, 3+ custom cases)
 - Dev (28): case_01, case_02, case_03, case_04, case_05, case_06, case_07, case_09, case_10, case_11, case_12, case_13, case_15, case_17, case_18, case_19, case_20, case_22, case_23, case_24, case_25, case_26, case_28, case_30, case_31, case_33, case_34, case_636.
-- Holdout (9): case_08, case_14, case_16, case_21, case_27, case_29, case_32, case_35, case_637.
+- Holdout (9): case_08, case_14, case_16, case_21, case_27, case_29, case_32, case_35, case_637. case_16's sample allocation was seen in S08 (DECISIONS.md D12); no holdout case is opened again before the B8 score.
 - Spread: net_value 1 dev (case_12) / 1 holdout (case_27); max_confirmed_outcomes only sample case_03 in dev; `>=` 2 dev (case_11, case_25) / 2 holdout (case_14, case_29); analyzed comparison 1/1 (case_01 / case_32); proposed with prices 1/1 (case_636 / case_637); $0 ad limits in holdout (case_35 ad-limit_07); limit dated on as_of in holdout (case_16 ad-limit_05).
 - Metrics: see B2. Test results printed apart from accuracy.
 - Custom checks on scored cases (expected values from the S03 hand trace):

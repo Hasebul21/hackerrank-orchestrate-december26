@@ -34,7 +34,7 @@ class MainTest(unittest.TestCase):
         with open(a, "rb") as fa, open(b, "rb") as fb:
             self.assertEqual(fa.read(), fb.read())
 
-    def test_case_01_stub_row(self):
+    def test_case_01_code_row(self):
         out = os.path.join(self.tmp, "o.csv")
         self.assertEqual(run(["code/main.py", "--cases", "case_01", "--out", out], REPO).returncode, 0)
         with open(out, newline="", encoding="utf-8") as fh:
@@ -42,8 +42,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row["case_id"], "case_01")
-        self.assertEqual(row["allocations_json"], "[]")
-        self.assertEqual(row["unallocated_budget_usd"], "180")
+        self.assertEqual(row["allocations_json"],  # B5, D12; compact JSON, whole dollars as ints
+                         '[{"ad_variant_id":"ad_13","scope":{"scope_id":"scope_29"},"allocation_usd":110},'
+                         '{"ad_variant_id":"ad_12","scope":{"scope_id":"scope_110"},"allocation_usd":55}]')
+        self.assertEqual(row["unallocated_budget_usd"], "15")
         self.assertIn("ad limits 1", row["rationale"])
 
     def test_case_50_rationale_counts_two_limits(self):

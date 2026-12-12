@@ -166,6 +166,33 @@ Decided in session S07 (b4-metrics), 2026-12-13. I picked it from two options (a
 - How: the model records a `report_counts` question fact with a verbatim quote; only then does `metrics.decision_row()` keep `numerator` and `denominator` in the secondary object. They stay in `metric_basis` either way, for findings and evidence. Test: `test_counts_only_when_question_asks`.
 - Samples: only case_636 and case_637 show counts (4 of 270 rows). Their questions do not say "counts" in plain words ("how much room remains above the experiment's minimum", "calculate the shortfall"), so this is a B7 prompt item. The evaluator ignores these keys, so there is no score effect.
 
+## D12. Ranking and split when several ads pass
+
+Decided in session S08 (b5-allocation), 2026-12-13. I picked option A from three (A rank all passing ads and fill caps in order, B one winner per scope, C split in proportion to efficiency).
+
+**My decision, in my words:** Rank all ads that pass and fill the best one first. When it reaches its limit, give the rest of that area to the next passing ad. I choose it because it matches the dev cases case_01, case_12 and case_26.
+
+- "Pass" = eligible scope, primary confirmed or projected, `meets_limit` true, and not removed by a question fact (D4: pending is never funded).
+- Room for one (ad, scope) = the smallest of: what is left of the scope cap (none if NULL, N5), the ad limit in force (D10; a $0 limit or 0 capacity blocks), and what is left of the budget.
+- Ranking = efficiency, compared exactly: lowest cost per outcome; highest net value per dollar (D1 step 2); most outcomes per dollar for max_confirmed_outcomes. Exact ties: D3.
+- Incentive cases (D6): at most one booking, the best ad with net > 0 whose secondary is settled and passes.
+- Dev examples:
+  - case_01: Seattle ad_13 ($6.00, 3.33%) gets $110 (scope_29 cap); Boston ad_12 ($9.00, 4%) gets $55 (ad-limit_01); $15 stays unallocated, because ad_13 fails in Boston (12%) and Seattle ad_12 is pending.
+  - case_12: ad_53 Midwest $75 ($5.39 per dollar, scope_101 cap), then ad_53 Northeast $50 ($4.70, budget runs out).
+  - case_26: Florida ad_120 ($4.50) stops at $25 (ad-limit_06), California ad_120 ($4.82) takes $87 (scope_113 cap), then Florida ad_117 ($7.11) fills $50 of the rest of the Florida $105 cap. Option B would leave that $50 unspent.
+- Where it lives: `allocate.book()`. Each booking records what stopped it (budget, scope cap or ad limit ID). Tests: `code/tests/test_allocate.py` (21). Mutation checks: one winner per scope fails 3 tests; ignoring ad limits fails 6.
+- Dev check (S08): case_26 hand check from the repo root, read-only. Each line is one query; as_of is 2026-07-23.
+  ```
+  sqlite3 -readonly -header -column dataset/case_scopes.sqlite "SELECT scope_id, region, eligible, max_spend_usd FROM case_scopes WHERE case_id = 'case_26' ORDER BY scope_id;"
+  sqlite3 -readonly -header -column dataset/ad_limits.sqlite "SELECT limit_id, scope_id, ad_id, max_spend_usd, effective_on, reported_on FROM ad_limits WHERE scope_id IN ('scope_70','scope_113') AND reported_on <= '2026-07-23' AND effective_on <= '2026-07-23';"
+  sqlite3 -readonly -header -column dataset/delivery_report.sqlite "SELECT delivery_id, scope_id, ad_id, spend_usd FROM delivery_report WHERE scope_id IN ('scope_70','scope_113') ORDER BY scope_id, ad_id;"
+  sqlite3 -readonly -header -column dataset/outcome_reports.sqlite "SELECT report_id, delivery_id, count, reported_on, settles_on FROM outcome_reports WHERE delivery_id IN ('delivery_421','delivery_422','delivery_423','delivery_424','delivery_429','delivery_430','delivery_431','delivery_432') AND stage = 'outcome' AND reported_on <= '2026-07-23' ORDER BY delivery_id, reported_on;"
+  sqlite3 -readonly -header -column dataset/secondary_reports.sqlite "SELECT report_id, delivery_id, metric, numerator, denominator, ROUND(100.0 * numerator / denominator, 2) AS rate_pct, reported_on, settles_on FROM secondary_reports WHERE delivery_id IN ('delivery_421','delivery_422','delivery_423','delivery_424','delivery_429','delivery_430','delivery_431','delivery_432') AND metric = 'soundgear_clips_return_rate' ORDER BY delivery_id, reported_on;"
+  ```
+  The last query has no date filter on purpose: it shows secondary-report_473 and _482 (0/15, reported 2026-07-24, after as_of), which must be ignored, so ad_117 California and ad_118 Florida stay pending (D4). Cost = spend / count: ad_120 FL 72/16 = 4.50, ad_120 CA 82/17 = 4.82, ad_118 CA 56/11 = 5.09, ad_117 FL 64/9 = 7.11 (ad_121 is cheaper but fails at 18.18% and 17.39%). Fill $162: 25 (ad-limit_06) + 87 (CA cap) + 0 (CA cap used) + 50 (budget left; FL cap has $80 left) = 162. The sample books the same.
+- Scores (S08): dev decision exact 28/28; holdout 9/9, scored once at my request after the code was final, with no change after seeing it.
+- **Holdout note.** While checking which samples fund two ads in one scope (S08), the agent saw the sample allocation of holdout case_16 (ad_70 and ad_69 both funded in scope_93). It agreed with option A but was not a reason for it. From here on, no holdout case is opened to choose or tune a rule; holdout is scored once, after dev is frozen (plan.md B8).
+
 ## plan.md §0: why I kept these lines
 
 Recorded in session S03 (plan), 2026-12-12. I did not write lines 8, 9 and 10 of §0 myself; they came from a draft and I kept them. My reasons, in my words (lightly edited for record IDs):
