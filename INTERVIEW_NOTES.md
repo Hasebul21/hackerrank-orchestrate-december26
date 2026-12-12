@@ -184,3 +184,111 @@ Words:
 - **Why it is tricky:** the final report arrives exactly on the decision day. If the date filter used "before" (`<`) instead of "on or before" (`<=`), only the pending report would be left. Claude ran that too: `outcome-report_1642 None [] pending`. Then ad_41 would get nothing, although the worked answers do count reports dated on as_of (ab-test_32, secondary-report_581, ad-limit_01).
 - **How it is tested:** `test_case_43_snapshot_on_as_of_wins` in `code/tests/test_tools.py`. When Claude made the cutoff strict (`<`) in S06, this test failed.
 - **Try it yourself:** `.venv/bin/python code/tools.py case_43 get_performance` and look for `delivery_820`: its `primary` shows outcome-report_1643, count 20, `earlier_snapshots: ["outcome-report_1642"]`.
+
+## Decisions: questions and reasons
+
+*Drafted by Claude for me to study. The wording is not mine. "Who decided" says who recommended and who chose.*
+
+### 1. Which status does case_642's worst-case 2% get?
+**Who decided:** Claude recommended, I accepted.
+**Decision:** `projected`.
+**Why:** The real result was not ready by as_of, so `confirmed` would be wrong. The question says 98 checkouts had 0 misroutes and at most 2 more can happen. That gives a worst case of 2%, which is a calculated value, not a measured one. 2% meets the 2% limit.
+
+### 2. What does "running the solution through its API" mean?
+**Who decided:** Claude recommended, I accepted.
+**Decision:** the OpenRouter API, which our agent uses to call the model.
+**Why:** AGENTS.md says the output must be made this way but does not define "API". OpenRouter is the only API our solution calls to make a plan. It is our reading of the rule, so code/README.md should say so.
+
+### 3. Which tool takes pictures (frames) from the videos?
+**Who decided:** Claude recommended, I chose it (DECISIONS.md D2).
+**Decision:** `imageio-ffmpeg`.
+**Why:** This Mac had no video tool. `imageio-ffmpeg` installs with one package command and brings its own ffmpeg program. So a fresh copy of the project works without installing anything else on the computer.
+
+### 4. What happens when two ads tie exactly?
+**Who decided:** I chose (D3). Claude advised checking the question's wording first.
+**Decision:** wording first, then the lower secondary rate, then more outcomes, then the lower ad_id.
+**Why:** The question's own rules must win. After that, the ad with the lower rate has more room under the limit. In case_326 both ads cost $4.81, and ad_61 has 8.20% against ad_58's 9.68%. The last steps make sure we always get the same answer.
+
+### 5. Do we count a result that is not ready yet (case_58)?
+**Who decided:** Claude recommended option A, I chose it (D4).
+**Decision:** no, and we do not fund that ad. The only exception is a safe worst case given in the question.
+**Why:** On the day we decide, we cannot know a result that arrives later, even if it arrives before the deadline. All pending rows in the sample answers follow this. So in case_58 the money goes to ad_131.
+
+### 6. What should the first version (B1 baseline) do?
+**Who decided:** Claude recommended option 2, I chose it (D7).
+**Decision:** spend nothing, but load each case's records and count them.
+**Why:** It tests the date filter early without writing any spending logic. case_50 must count 2 ad limits, not 3, because one was reported after as_of. It gives an honest starting score to compare later work against.
+
+### 7. Which score do we watch most?
+**Who decided:** Claude recommended option A, I chose it (D8).
+**Decision:** allocation exact match on the dev cases.
+**Why:** The client pays for the right split of the money. The score is right only if every amount and the money left over are both exact. It can miss errors in text or citations, so metric values are also checked.
+
+### 8. Incentive cases (case_59 and 9 others): projected or confirmed?
+**Who decided:** Claude recommended, I accepted.
+**Decision:** `projected`.
+**Why:** The value is an estimate of how many orders the money would buy, based on past results. Those orders have not happened yet. The output guide says `projected` means the value comes from a forecast.
+
+### 9. When do we show the numerator and denominator?
+**Who decided:** Claude recommended, I accepted.
+**Decision:** only when the question asks for counts.
+**Why:** The numerator and denominator are the two counts behind a rate, like 4 out of 23. The sample answers show them only when asked, and plan.md says the same. Following the samples is the safest choice.
+
+### 10. How do we write the incentive formula (D6)?
+**Who decided:** Claude drafted the words, I accepted.
+**Decision:** estimate orders from past spend and results, round down, multiply by (contribution − incentive), then subtract the price. Fund at most one ad, and only if the result is above zero and its secondary result is settled and passes.
+**Why:** The question gives this rule itself. In case_59, ad_101 gets $46.65 and ad_102 gets $26.00, so ad_101 wins: it has fewer orders, but each earns more.
+
+## B4 metrics
+
+*Drafted by Claude for me to study (session S07, 2026-12-13). These are not my own answers. I still need to say them in my own words.*
+
+### 1. What B4 does
+
+For each ad in each market we may fund, B4 calculates the **primary** number (the client's main goal: cost per result, net value, or number of results) and the **secondary** rate with a yes/no answer to "does it stay within the limit?"; when a result is still **pending** (not ready on the as_of day), it writes the value as `null` (empty), the status as `pending`, and `meets_limit` as `null`, and it never uses a number that arrives later.
+
+Words:
+- **market** (in the data, a **scope**): one place and audience where an ad can run, e.g. scope_241 = Texas. Only scopes marked **eligible** can get money.
+- **secondary rate**: a second number the client wants to protect, written as a percent with a limit, e.g. "failure rate at most 10%".
+- **`meets_limit`**: `true` = passes the limit, `false` = fails, `null` = we cannot know yet.
+- **status**: how sure the number is. `confirmed` = settled by as_of; `pending` = still expected; `projected` = an estimate (a **forecast**); `unavailable` = no usable number (e.g. 0 results, so no cost per result).
+
+### 2. One trap B4 handles: a limit with ">=" (T9), case_76
+
+- The request: case_76 (Cadbury, London, $135, as_of 2026-12-11). The primary is **cost per confirmed gift claim** (lower is better). The secondary is `approved_poster_share_of_qr_entries`, and the question says "The audited rate must be **at least** 88%". So the **operator** (the comparison sign) is `>=`: a **higher** rate is better here. Most cases use `<=` (at most), so this one is easy to get backwards.
+- The data (one eligible market, scope_353, Greater London):
+
+| ad | delivery | spend | results (record) | cost per result | rate (record) | ≥ 88%? |
+|---|---|---|---|---|---|---|
+| ad_21 | delivery_850 | $1,234.08 | 288 (outcome-report_1710) | **$4.29** | 90/108 = **83.33%** (secondary-report_2511) | **no** |
+| ad_23 | delivery_851 | $1,234.08 | 192 (outcome-report_1712) | $6.43 | 97/110 = **88.18%** (secondary-report_2512) | **yes** |
+
+- **Without the defence:** if the code always checked "at most" (`<=`), the answers flip: ad_21 at 83.33% would "pass" and ad_23 at 88.18% would "fail". ad_21 is also cheaper ($4.29 against $6.43), so it would get all the money, although it breaks the client's rule. Claude ran `meets_limit()` both ways on these two records: with `<=` ad_21 → True, ad_23 → False; with `>=` (correct) ad_21 → False, ad_23 → True.
+- **With the defence:** `meets_limit()` reads the operator from the request (`secondary_operator` = `>=`) and uses it. So ad_21 fails and ad_23 passes. The expected plan is ad_23 for $135 (plan.md T9); the code that books money comes in B5.
+- **A second guard in the same case:** each delivery also has a report for a *different* metric (secondary-report_919 and _920, `rejected_eligible_area_claim_rate`). The tools ignore it, because only the request's own secondary metric counts (N4).
+- **How it is tested:** `test_case_76_ge_limit` in `code/tests/test_metrics.py`. In S07 Claude changed a copy of the code so `>=` was treated like `<=`. Three tests failed: this one, `test_meets_limit_exact_and_inclusive`, and `test_all_270_sample_rows_match`. So the tests really catch the mistake.
+
+### 3. One function I can trace: `decision_row()`
+
+- **Where:** `code/metrics.py`, line 258 (line numbers as of S07). It calls `pool()` (line 88), `primary_metric()` (line 149) and `secondary_metric()` (line 214); `secondary_metric()` uses `meets_limit()` (line 40).
+- **What it does:** it takes one ad in one market and returns that ad's row for `decision_metrics_json`, plus `refs` (the record IDs it used, for citing evidence) and `basis` (the inputs behind each number). Step by step:
+  1. `pool()`: if the ad ran more than once in that market, it adds the runs together (**pooling**: total spend, total results). If any part is still pending, the whole total is pending.
+  2. `primary_metric()`: calculates the main number, or `null` + `pending` if the results are not ready.
+  3. `secondary_metric()`: calculates the rate and `meets_limit`, with the right operator.
+- **Tricky input:** case_58 (as_of 2026-08-28, deadline 2026-08-31), ad_184 in Texas (scope_241). It has **two** deliveries, and both success results are pending until 2026-09-01, after the deadline:
+
+| delivery | spend | success result | failure rate |
+|---|---|---|---|
+| delivery_698 | $369.55 | outcome-report_5213: empty, pending, settles 2026-09-01 | 30/355 (secondary-report_796) |
+| delivery_699 | $246.35 | outcome-report_5215: empty, pending, settles 2026-09-01 | 20/215 (secondary-report_797) |
+
+- **Result Claude actually got** (run with `.venv/bin/python` in S07):
+  - `spend_usd`: **615.9** (369.55 + 246.35, pooled)
+  - `qualifying_outcomes`: **null** (not 0, and not the later 17)
+  - primary: `cost_per_outcome`, value **null**, status **pending**
+  - secondary: value **8.77**, status confirmed, `<=` 10, `meets_limit` **true** (pooled: 50/570 = 8.77%)
+  - refs: delivery_698, delivery_699, outcome-report_5213, outcome-report_5215, secondary-report_796, secondary-report_797
+  - basis: primary `pending_settles_on` 2026-09-01; secondary numerator 50, denominator 570
+- **Why it is tricky:** the secondary rate passes, so the ad looks safe. But its main result is not ready on the decision day. This is my pending rule (D4): we do not count it and do not fund it, even though it arrives one day after the deadline. The real counts (outcome-report_5214 and _5216, reported 2026-09-01) are not in the refs at all, because they are after as_of. The other ad, ad_131, has a finished result ($11.20 per result, 8.89% ≤ 10%), so it gets the $120 in B5.
+- **How it is tested:** `test_case_58_pending_primary_is_null_not_counted` in `code/tests/test_metrics.py`. When Claude made the code ignore "pending" in S07, 7 tests failed, this one included.
+- **Try it yourself:** `.venv/bin/python code/tools.py case_58 compute_plan` and look for `ad_184` in `decision_metrics`.

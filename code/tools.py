@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 from typing import Dict, List, Optional
 
+import metrics
 from data import Dataset, latest_report
 
 CODE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -23,7 +24,8 @@ IMAGE_EXT = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
              ".webp": "image/webp", ".gif": "image/gif"}
 VIDEO_EXT = (".mp4", ".mov", ".m4v", ".webm")
 FACT_KINDS = ("min_outcomes", "required_wording", "unit_value", "secondary_bound",
-              "test_price", "test_date", "other")
+              "report_counts", "test_price", "test_date", "other")
+BOUND_KEYS = ("failures", "unresolved", "denominator")  # secondary_bound (N11, case_642)
 _DELIVERY_ID = re.compile(r"\bdelivery_\d+\b")
 
 
@@ -290,6 +292,16 @@ class Tools(object):
         verbatim in the question or in an in-force limit's reason (plan.md §3)."""
         if kind not in FACT_KINDS:
             return {"accepted": False, "error": "kind must be one of %s" % ", ".join(FACT_KINDS)}
+        if kind == "secondary_bound":
+            ok = (isinstance(value, dict) and set(value) == set(BOUND_KEYS)
+                  and all(isinstance(value[k], int) and not isinstance(value[k], bool)
+                          and value[k] >= 0 for k in BOUND_KEYS)
+                  and value["denominator"] > 0
+                  and value["failures"] + value["unresolved"] <= value["denominator"])
+            if not ok:
+                return {"accepted": False, "error": "secondary_bound value must be {%s} as "
+                        "non-negative integers, failures + unresolved <= denominator"
+                        % ", ".join(BOUND_KEYS)}
         q = _norm(quote)
         found = None
         if q and q in _norm(self.req["question"]):
@@ -311,10 +323,15 @@ class Tools(object):
         return {"accepted": True, "fact": fact}
 
     def compute_plan(self):
-        """Thin wrapper in B3: spends nothing. B4-B6 fill in metrics, the
-        allocation and comparisons from the same records and accepted facts."""
-        return {"stub": True, "allocations": [],
-                "unallocated_budget_usd": self.req["budget_usd"], "question_facts": self.facts}
+        """B4: decision_metrics from metrics.decision_rows (code owns every number).
+        The allocation is still the stub (spends nothing) until B5; comparisons B6."""
+        rows = metrics.decision_rows(self.get_performance(), self.req, self.facts,
+                                     self.get_limits()["limits"])
+        return {"stub_allocation": True, "allocations": [],
+                "unallocated_budget_usd": self.req["budget_usd"],
+                "decision_metrics": [r["row"] for r in rows],
+                "metric_basis": [dict(r["basis"], refs=r["refs"]) for r in rows],
+                "question_facts": self.facts}
 
     # ---- dispatch for the model loop ----------------------------------------
     def call(self, name, args=None):
@@ -429,9 +446,12 @@ TOOL_SCHEMAS = [
           "only when the question turns on what the image or video shows.",
           {"ad_id": {"type": "string"}, "images": {"type": "boolean"}}, ["ad_id"]),
     _tool("record_question_fact", "Record a value or rule stated in the question (or an "
-          "in-force limit reason). The quote must be copied verbatim.",
+          "in-force limit reason). The quote must be copied verbatim. For "
+          "secondary_bound, value is {failures, unresolved, denominator} as integers. "
+          "Record report_counts (value true) only when the question asks for the counts "
+          "behind the secondary rate.",
           {"kind": {"type": "string", "enum": list(FACT_KINDS)},
-           "value": {"type": ["number", "string", "boolean"]},
+           "value": {"type": ["number", "string", "boolean", "object"]},
            "quote": {"type": "string"}, "ad_id": {"type": "string"},
            "scope_id": {"type": "string"}, "effective_on": {"type": "string"}},
           ["kind", "value", "quote"]),

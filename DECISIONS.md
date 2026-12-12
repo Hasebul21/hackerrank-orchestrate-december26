@@ -81,11 +81,31 @@ Decided in session S03 (plan), 2026-12-12. I picked it from three options (never
 - Status label for a question bound: `projected`, not `confirmed`, because the result has not settled by the cutoff. case_642 ad_191 secondary: value 2, status `projected`, meets_limit true. The finding says it is the worst case of 0 to 2 misroutes in 100.
 - Matches the samples: in all 64 pending rows meets_limit is null, and no sample funds a pending ad.
 
+**Confirmed in session S07 (b4-metrics), 2026-12-13, option A of three (A keep D4, B also ignore question bounds, C hold money for results that settle by the deadline). In my words:** If a result is not ready by as_of, I do not count it and I do not fund that ad, even if it arrives before the deadline, because on the day we decide we cannot know it. The only exception is when the question gives a worst case that still meets the limit. So in case_58, ad_131 gets the $120.
+
+- Where it lives (B4): `metrics.decision_row()`. A pending primary gives value `null`, status `pending`, `qualifying_outcomes` `null`. A pending secondary gives `meets_limit: null`, unless a `secondary_bound` question fact covers that ad and scope; then the value is the worst case, status `projected`.
+- Dev check (S07): case_01 ad_12 scope_29 (Seattle). delivery_04 $90, outcome-report_08 9 orders → $10.00 confirmed; secondary-report_04 pending (denominator 28, settles 2026-06-08), secondary-report_05 (0/28, reported 2026-06-08) hidden. Our row: secondary value null, status pending, meets_limit null, the same as the sample. Hand check: `sqlite3 -readonly` on dataset/secondary_reports.sqlite with a `reported_on <= '2026-06-05'` column shows 04 visible, 05 not.
+
 ## D5. Runtime model
 
 Decided in session S03 (plan), 2026-12-12.
 
 **My decision:** the agent runs on `anthropic/claude-sonnet-5.5` through OpenRouter. The model ID comes from `OPENROUTER_MODEL` and the key from `OPENROUTER_API_KEY`, both in the git-ignored `.env`. Price for the usage report: $2 per million input tokens and $10 per million output tokens.
+
+## D6. Incentive formula (net_value with incentive_cost_usd)
+
+Decided in session S07 (b4-metrics), 2026-12-13. Written from plan.md §6 and the question text that all 10 incentive cases share (case_59, case_145, case_245, case_282, case_291, case_343, case_346, case_470, case_518, case_626).
+
+**My decision, in my words:** When a case has an incentive cost, I estimate how many orders the reservation price would buy, using the ad's past spend and orders, and round down. Each order earns the contribution minus the incentive. Then I subtract the reservation price. I fund at most one ad, only if the result is above zero and its secondary result is settled and passes.
+
+```
+net = floor(P × n / spend) × (c − incentive) − P
+```
+
+- P = reservation price = the in-force ad limit's max_spend_usd for that ad and scope (equal to budget_usd in all 10). c = signed contribution per order from that limit's reason ("Contribution is $9.20 per qualifying order"). n and spend = the ad's own visible delivery.
+- Example: case_59 ad_101: floor(135 × 160 / 1024.2) = floor(21.09) = 21; 21 × (9.20 − 0.55) − 135 = **46.65** (ad-limit_737, outcome-report_1668). ad_102: floor(28.998) = 28; 28 × (6.30 − 0.55) − 135 = **26.00** (ad-limit_739, outcome-report_1666). ad_101 is funded $135 (B5).
+- Primary status is `projected` (my S07 decision): the value comes from an estimate of future orders, not from a settled result.
+- Where it lives: the value in `metrics.primary_metric()` (test `test_case_59_incentive_formula`; `round` instead of `floor` makes it fail). "At most one, only if > 0, secondary settled and passing" is allocation, B5.
 
 ## D7. B1 baseline and run command
 
@@ -136,6 +156,15 @@ Decided in session S06 (b3-tools), 2026-12-13. I picked option A from three (A b
 - Why not B: it would apply a limit that has not started (case_62). Why not C: it would use a limit nobody knew about at as_of. All three give $47 for case_50.
 - Where it lives: `data.Dataset.ad_limits()` / `limits_in_force()`, returned by `Tools.get_limits()` with the full reason text, `replaces` (older visible limits) and `blocks` ($0 or 0 capacity). Tests: `test_case_50_limit_in_force`, `test_case_62_blocking_and_not_yet_effective`.
 - Dev check (S06): case_01 ad-limit_01 ($55, ad_12 in scope_110) is reported and effective on as_of 2026-06-05, so it is in force; the sample books ad_12 Boston at exactly $55.
+
+## D11. Counts in the secondary metric
+
+Decided in session S07 (b4-metrics), 2026-12-13. I picked it from two options (always include, include only when asked).
+
+**My decision, in my words:** Include numerator and denominator only when the question asks for counts. That matches the samples and plan.md.
+
+- How: the model records a `report_counts` question fact with a verbatim quote; only then does `metrics.decision_row()` keep `numerator` and `denominator` in the secondary object. They stay in `metric_basis` either way, for findings and evidence. Test: `test_counts_only_when_question_asks`.
+- Samples: only case_636 and case_637 show counts (4 of 270 rows). Their questions do not say "counts" in plain words ("how much room remains above the experiment's minimum", "calculate the shortfall"), so this is a B7 prompt item. The evaluator ignores these keys, so there is no score effect.
 
 ## plan.md §0: why I kept these lines
 

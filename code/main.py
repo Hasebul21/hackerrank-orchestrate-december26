@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from data import Dataset, DatasetNotFound  # noqa: E402
+from tools import Tools  # noqa: E402
 import writer  # noqa: E402
 
 DEFAULT_DATASET = os.path.normpath(os.path.join(HERE, "..", "dataset"))
@@ -24,13 +25,15 @@ DEFAULT_OUT = os.path.normpath(os.path.join(HERE, "..", "output.csv"))
 
 
 def stub_row(ds, request):
+    """B4: computed decision_metrics; the allocation still spends nothing (B5)."""
     counts = ds.visible_counts(request)
     summary = ", ".join("%s %d" % (k.replace("_", " "), v) for k, v in counts.items())
+    plan = Tools(ds, request).compute_plan()
     return {
         "case_id": request["case_id"],
         "allocations_json": [],
         "unallocated_budget_usd": request["budget_usd"],
-        "decision_metrics_json": [],
+        "decision_metrics_json": plan["decision_metrics"],
         "creative_recommendations_json": [],
         "comparisons_json": [],
         "evidence_refs_json": [],
