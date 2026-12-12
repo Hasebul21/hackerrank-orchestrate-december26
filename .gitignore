@@ -6,7 +6,6 @@
 /output.csv
 /submission-stage/
 /scratch/
-/claude-session-*.txt
 .cache/
 .venv/
 __pycache__/
