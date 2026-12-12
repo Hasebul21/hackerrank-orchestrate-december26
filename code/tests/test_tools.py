@@ -143,7 +143,8 @@ class ToolsTest(unittest.TestCase):
         self.assertTrue(ok["accepted"])
         bad = t.record_question_fact("min_outcomes", 5, "Require at least 5 confirmed outcomes")
         self.assertFalse(bad["accepted"])
-        lim = self.tools("case_50").record_question_fact("test_price", 22, "$22 for each arm")
+        lim = self.tools("case_50").record_question_fact("test_price", {"per_arm_usd": 22},
+                                                         "$22 for each arm")  # B6 shape
         self.assertEqual(lim["fact"]["found_in"], "ad-limit_10")
         self.assertEqual(len(t.compute_plan()["question_facts"]), 1)
 

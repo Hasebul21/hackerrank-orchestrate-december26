@@ -16,6 +16,7 @@ import tempfile
 from typing import Dict, List, Optional
 
 import allocate
+import comparisons
 import metrics
 from data import Dataset, latest_report
 
@@ -25,7 +26,9 @@ IMAGE_EXT = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
              ".webp": "image/webp", ".gif": "image/gif"}
 VIDEO_EXT = (".mp4", ".mov", ".m4v", ".webm")
 FACT_KINDS = ("min_outcomes", "required_wording", "unit_value", "secondary_bound",
-              "report_counts", "test_price", "test_date", "other")
+              "report_counts", "test_requested", "test_price", "test_date", "test_deadline",
+              "other")
+TEST_FACTS = ("test_requested", "test_price", "test_date", "test_deadline")  # B6, D13
 BOUND_KEYS = ("failures", "unresolved", "denominator")  # secondary_bound (N11, case_642)
 _DELIVERY_ID = re.compile(r"\bdelivery_\d+\b")
 
@@ -303,6 +306,10 @@ class Tools(object):
                 return {"accepted": False, "error": "secondary_bound value must be {%s} as "
                         "non-negative integers, failures + unresolved <= denominator"
                         % ", ".join(BOUND_KEYS)}
+        if kind in TEST_FACTS:
+            err = comparisons.check_test_fact(kind, value, _norm(quote))
+            if err:
+                return {"accepted": False, "error": err}
         q = _norm(quote)
         found = None
         if q and q in _norm(self.req["question"]):
@@ -324,17 +331,32 @@ class Tools(object):
         return {"accepted": True, "fact": fact}
 
     def compute_plan(self):
-        """decision_metrics (B4, metrics.decision_rows) and the allocation (B5,
-        allocate.allocate; D12). Code owns every number. Comparisons: B6."""
+        """decision_metrics (B4, metrics.decision_rows), the allocation (B5,
+        allocate.allocate; D12) and comparisons (B6, comparisons.comparisons; D13).
+        Code owns every number. A proposed test never changes the allocation."""
         limits = self.get_limits()["limits"]
-        rows = metrics.decision_rows(self.get_performance(), self.req, self.facts, limits)
-        plan = allocate.allocate(rows, self.req, self.ds.scopes(self.case_id), limits, self.facts)
+        perf = self.get_performance()
+        scopes = self.ds.scopes(self.case_id)
+        rows = metrics.decision_rows(perf, self.req, self.facts, limits)
+        plan = allocate.allocate(rows, self.req, scopes, limits, self.facts)
+        cmp_ = comparisons.comparisons(self.req, self.facts, self.get_ab_tests(), perf, rows,
+                                       plan, scopes, limits)
+        proposed = cmp_["proposed"]
         return {"allocations": plan["allocations"],
                 "unallocated_budget_usd": plan["unallocated_budget_usd"],
                 "booking_steps": plan["steps"], "ranking": plan["ranking"],
                 "not_funded": plan["dropped"],
                 "decision_metrics": [r["row"] for r in rows],
                 "metric_basis": [dict(r["basis"], refs=r["refs"]) for r in rows],
+                "comparisons": cmp_["rows"],
+                "comparison_basis": {
+                    "test_requested": cmp_["test_requested"],
+                    "analyzed": [{"comparison_id": a["row"]["comparison_id"], "arms": a["arms"],
+                                  "elements_changed": a["elements"], "refs": a["refs"]}
+                                 for a in cmp_["analyzed"]],
+                    "proposed_steps": proposed["steps"] if proposed else [],
+                    "proposed_refs": proposed["refs"] if proposed else []},
+                "rationale_sentence": cmp_["rationale_sentence"],
                 "question_facts": self.facts}
 
     # ---- dispatch for the model loop ----------------------------------------
@@ -453,7 +475,11 @@ TOOL_SCHEMAS = [
           "in-force limit reason). The quote must be copied verbatim. For "
           "secondary_bound, value is {failures, unresolved, denominator} as integers. "
           "Record report_counts (value true) only when the question asks for the counts "
-          "behind the secondary rate.",
+          "behind the secondary rate. Tests (D13): test_requested true/false (does the "
+          "question ask for a test, experiment or follow-up?); test_price {per_arm_usd, "
+          "arms, one_time_usd}; test_date {start_on, sample_per_arm, per_day_per_arm, "
+          "review_days, available_per_arm}; test_deadline 'YYYY-MM-DD' (the date the "
+          "result is needed). Every number must be written in the quote.",
           {"kind": {"type": "string", "enum": list(FACT_KINDS)},
            "value": {"type": ["number", "string", "boolean", "object"]},
            "quote": {"type": "string"}, "ad_id": {"type": "string"},

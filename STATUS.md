@@ -1,10 +1,10 @@
 # Status
 
-Updated 2026-12-13, session S08 (b5-allocation). Not committed yet.
+Updated 2026-12-13, session S09 (b6-comparisons). Not committed yet.
 
 ## Where we are
 
-B5 (allocation) is done. `code/allocate.py` ranks every passing (ad, scope) pair and fills caps in order (D12, my decision this session); `compute_plan` and `main.py` now return real allocations. Dev decision exact 28/28 (S07: 2/28). Next: B6, comparisons (comparisons.py).
+B6 (comparisons) is done. `code/comparisons.py` writes analyzed rows for every visible A/B test and a proposed row only when the question asks (D13, my decision this session, with the rationale-sentence rule). Tests 119 OK. Next: B7, the model agent (agent.py, verify.py, prompts).
 
 | Session | Step | State |
 |---|---|---|
@@ -15,11 +15,14 @@ B5 (allocation) is done. `code/allocate.py` ranks every passing (ad, scope) pair
 | S05 | B2 scorer, decision D8 | done, committed (0259e42) |
 | S06 | B3 tools, decisions D9, D10 | done, committed (31c0d38) |
 | S07 | B4 metrics, D4 confirmed, D6 | done, committed (69b0e30) |
-| S08 | B5 allocation, decision D12 | done, awaiting review and commit |
-| next | B6 comparisons | not started |
+| S08 | B5 allocation, decision D12 | done, committed (ba3568e) |
+| S09 | B6 comparisons, decision D13 | done, awaiting review and commit |
+| next | B7 model agent | not started |
 
 ## What exists in code/
 
+- `comparisons.py` (new, S09): `analyze()` and `pool_arm()` (analyzed rows; N8 pooling; out-of-cohort delivery left out), `change_elements()` (T14), `asks_for_test()` (D13 keyword fallback), `check_test_fact()` (numbers must be in the quote), `test_feasibility()` (the function to trace: cost, available, delivery and review days, fits fields), `propose()`, `decision_rule()`, `evidence_gap()` (D13 rationale sentence). `tools.py`: fact kinds `test_requested`, `test_deadline`; `test_price` and `test_date` now take dicts; `compute_plan()` returns `comparisons`, `comparison_basis`, `rationale_sentence`. `main.py` writes `comparisons_json` and appends the sentence.
+- `tests/test_comparisons.py` (19 new). `test_tools.py`: the B3 quote test now uses the dict shape of `test_price`.
 - `allocate.py` (new, S08): `candidates()` (who passes and why the others are dropped), `question_filter()` (min_outcomes, required_wording), `efficiency()`, `rank_key()` (D12 then D3), `book()` (the function to trace), `allocate()` (one case, asserts the sum rule). Money in integer cents.
 - `tools.py`: `compute_plan()` now returns `allocations`, `unallocated_budget_usd`, `booking_steps` (each with `stopped_by`: budget, scope cap or ad limit ID), `ranking` and `not_funded` (with reasons), plus the B4 fields.
 - `main.py`: rows carry the computed allocation; rationale is a code-written line from the booking steps (fallback; the model writes the real one in B7).
@@ -29,7 +32,15 @@ B5 (allocation) is done. `code/allocate.py` ranks every passing (ad, scope) pair
 
 `allocate.book()` on case_26 (budget $162): ad_120 Florida ($4.50) → $25, stopped by ad-limit_06; ad_120 California ($4.82) → $87, stopped by the scope_113 cap; ad_117 Florida ($7.11) → $50, stopped by the budget (Florida cap $105 has $80 left). Unallocated 0.
 
-## Last verified (S08)
+## Last verified (S09)
+
+- `.venv/bin/python -m unittest discover -s code/tests -t code`: 119 tests OK (Python 3.9.6), after the case_13 wording fix. py_compile OK; no 3.10+ syntax. `main.py --check` passes.
+- Mutation checks, each fails at least one test: round for ceil, strict `<` deadline, fee left out, pooling the out-of-cohort delivery, always propose, crediting a multi-element test.
+- Dev (`scratch/b6_dev.csv`): decision exact 28/28, metric fields 212/212, comparisons 5/6. The miss is case_636: the code-only run has no `test_price` fact (B7 model item); with the hand fact it matches the sample ($50, $60, fits true).
+- Scored run (`scratch/b6_scored.csv`, 2.5 s): VALID, 500 rows; allocations, unallocated and metrics identical to B5 in all 500. 96 analyzed rows, 172 proposed, 39 rationales with the D13 sentence. Holdout not scored.
+- Hand facts: case_88 → $50 / $17 / fits_budget false / result 2026-01-31 / fits_deadline true; case_50 → $50 / $51 / true / true.
+
+## Earlier verification (S08)
 
 - `.venv/bin/python -m unittest discover -s code/tests -t code`: 100 tests OK (Python 3.9.6). `main.py --check`: all checks passed. py_compile OK; no `match` or `| None` in allocate.py.
 - Dev (`scratch/b5_dev.csv`): decision_exact 28/28, alloc pairs 45/45, metric fields 212/212. Holdout not scored.
@@ -41,7 +52,14 @@ B5 (allocation) is done. `code/allocate.py` ranks every passing (ad, scope) pair
 - The 8 unfunded: 6 net_value cases with no per-unit value (case_36, 44, 158, 296, 532, 569: need the B7 unit_value fact), case_429 (both ads fail ≥ 94), case_470 (negative incentive nets).
 - Root output.csv not regenerated (runs went to scratch/).
 
-## Dev rows B5 changed (S07 output: `allocations_json` = [], unallocated = budget, for both)
+## Dev rows B6 changed (S08 output: `comparisons_json` = [], no test sentence)
+
+10 dev rows changed: comparisons in case_01, case_30, case_33, case_34, case_636; the D13 sentence in case_09, case_11, case_13, case_19, case_26. Allocations, unallocated and metrics unchanged in all 28.
+
+- case_19, cost_per_outcome, budget $182, as_of 2026-07-07, substitution rate ≤ 7. The question does not ask for a test. Evidence: Chicago scope_28 cap $0; Atlanta scope_74 cap $81. ad_82 delivery_302 $69 / 20 (outcome-report_604) = $3.45, secondary-report_337 1/21 = 4.76% passes; ad_84 delivery_303 $54 / 17 (outcome-report_606) = $3.18, secondary-report_338 pending until 07-08 (secondary-report_339, 0/18, reported 07-08, hidden); ad_81 $3.64 fails at 18.52%; ad_83 $4.87 passes but the cap is used. Ours: ad_82 Atlanta $81, $101 unallocated, comparisons [], rationale adds "More evidence could change this plan: ad_84 in scope_74 has its substitution rate pending until 2026-07-08, so test it against the funded ad once it settles and switch only if it meets the <= 7% limit." Sample: same allocation, comparisons [], rationale "Ad_84 would be cheaper at $3.18 versus $3.45 per fulfilled order, but its substitution report is due Jul 8." Agree. Hand check: DECISIONS.md D13.
+- case_34, cost_per_outcome, budget $0, as_of 2026-06-15, uninstall rate ≤ 10. The question asks for "a single opening edit for a future test". Evidence: ad_13 Seattle scope_125 delivery_520 $54 / 9 (outcome-report_1040) = $6.00, secondary-report_581 3/42 = 7.14% passes; segments video-segment_443 (0–3 s, 7 CTA clicks / 980 starts), _444 (3–4 s, 11 / 598), _473 (4–7.8 s, 29 / 549), _474 (7.8–10 s, 6 / 301). Ours: [] and 0; one proposed row, arms "current ad_13" / "ad_13 with the tested change", varied "the creative element the question asks to test", held_fixed Seattle audience, placement, offer, dates, spend per arm; decision_rule names cost per first fulfilled attributed app order and uninstalls at or below 10%. No cost fields (the question prices nothing). Sample: proposed, arms "Current pickup video opening" / "Pickup-time selector first", varied "opening shot", held_fixed copy, store audience, offer, same rule. Status and IDs agree (scored match); the arm and varied words are the code fallback, and the model writes them from the segments in B7.
+
+## Dev rows B5 changed (S08; S07 output: `allocations_json` = [], unallocated = budget, for both)
 
 - case_01, cost_per_outcome, budget $180, as_of 2026-06-05, uninstall rate ≤ 10. Evidence: Seattle ad_13 delivery_03 $90 / 15 orders (outcome-report_06) = $6.00, secondary-report_03 1/30 = 3.33% passes; Boston ad_12 delivery_02 $72 / 8 (outcome-report_04) = $9.00, secondary-report_02 1/25 = 4% passes, ad-limit_01 $55; Boston ad_13 3/25 = 12% fails (secondary-report_01); Seattle ad_12 pending (secondary-report_04, settles 06-08). Scope caps: Seattle scope_29 $110, Boston scope_110 $70. Ours: ad_13 Seattle $110 (scope cap), ad_12 Boston $55 (ad-limit_01), $15 unallocated. Sample: same. Match.
 - case_26, cost_per_outcome, budget $162, as_of 2026-07-23, return rate ≤ 12. Evidence: passing ranked by cost: ad_120 Florida delivery_430 $72 / 16 = $4.50 (secondary-report_480 5.88%), ad_120 California delivery_422 $82 / 17 = $4.82 (secondary-report_471 5.56%), ad_118 California delivery_424 $56 / 11 = $5.09 (secondary-report_474 8.33%), ad_117 Florida delivery_432 $64 / 9 = $7.11 (secondary-report_483 10.0%). ad_121 is cheapest in both states but fails (18.18%, 17.39%); ad_117 California and ad_118 Florida are pending (secondary-report_472, _481 settle 07-24; _473 and _482, 0/15, reported 07-24, are hidden). ad-limit_06 caps ad_120 Florida at $25. Caps: Florida scope_70 $105, California scope_113 $87; Osaka and Cape Town ineligible. Ours: ad_120 Florida $25 (ad limit), ad_120 California $87 (scope cap), ad_118 California $0 (cap used), ad_117 Florida $50 (budget), $0 unallocated. Sample: same three bookings, 0 unallocated. Match. Hand check: read-only sqlite3 commands in DECISIONS.md D12.
@@ -53,6 +71,10 @@ Dev: decision exact 28/28. Metric fields 212/212. Comparisons 0/6 and evidence r
 Holdout, scored in S08 at your request (`scratch/b5_samples.csv`, all 37 samples, after the code was final; no code changed after seeing it): decision exact 9/9, alloc pairs 14/14, metric fields 58/58, comparisons 0/3. This is the first holdout score; plan.md B8 planned one score after dev freeze, so B8's holdout score is now a second look. case_16's sample allocation was also seen earlier in S08 (D12 note).
 
 ## Open items
+
+- Added in S09: D13. Agent's choice, not yet a decision: an arm delivery outside the other arm's scope is left out (ab-test_52, _219, _541, _596). B7 prompt items: the model records `test_requested`, `test_price`, `test_date`, `test_deadline` facts and rewrites arms, varied, held_fixed and finding (code text is a fallback). B7 verifier item: require the D13 sentence when `rationale_sentence` is set.
+- Fixed in S09 (wording only): when nothing is funded in the pending ad's scope, the D13 sentence now says "revisit it once it settles and fund it only if it meets the ... limit" (case_13 ad_56; scored case_225 ad_72). With an ad funded there it still says "test it against the funded ad once it settles and switch only if ..." (case_19, case_26). In `comparisons.evidence_gap()`; test `test_rationale_sentence_when_nothing_is_funded`. Reruns (`scratch/b6_dev_fix.csv`, `scratch/b6_scored_fix.csv`): only those 2 rationales changed; every other column identical in all 28 dev and 500 scored rows; VALID.
+- plan.md B6 "done when" names holdout cases case_32 and case_637; their samples stay closed until B8 (case_32 checked against plan.md's record values only).
 
 - Decided in S08: D12 rank and fill; plan.md B5 updated; holdout rule recorded (no holdout case opened again before B8).
 - required_wording fact shape (my choice in code, not yet a decision): one fact per ad the model checked, value true or false; when any ad is true, only true ads may be funded. B7 prompt item.

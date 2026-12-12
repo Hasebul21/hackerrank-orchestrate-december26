@@ -33,11 +33,13 @@ def code_rationale(plan):
     text = ("Booked " + "; ".join(parts) + "." if parts else "No ad passes, so nothing is booked.")
     if plan["unallocated_budget_usd"]:
         text += " $%s stays unallocated: no other passing ad has room." % plan["unallocated_budget_usd"]
+    if plan.get("rationale_sentence"):  # D13: what to test when the question did not ask
+        text += " " + plan["rationale_sentence"]
     return text
 
 
 def stub_row(ds, request):
-    """Code-only plan: computed metrics (B4) and allocation (B5)."""
+    """Code-only plan: computed metrics (B4), allocation (B5), comparisons (B6)."""
     counts = ds.visible_counts(request)
     summary = ", ".join("%s %d" % (k.replace("_", " "), v) for k, v in counts.items())
     plan = Tools(ds, request).compute_plan()
@@ -47,7 +49,7 @@ def stub_row(ds, request):
         "unallocated_budget_usd": plan["unallocated_budget_usd"],
         "decision_metrics_json": plan["decision_metrics"],
         "creative_recommendations_json": [],
-        "comparisons_json": [],
+        "comparisons_json": plan["comparisons"],
         "evidence_refs_json": [],
         "rationale": "%s Records visible at as_of %s: %s."
                      % (code_rationale(plan), request["as_of"], summary),

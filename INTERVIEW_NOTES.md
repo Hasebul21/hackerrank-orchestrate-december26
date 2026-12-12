@@ -349,3 +349,69 @@ Words:
   3. unallocated: **$15**
 - **Why it is tricky:** Boston's market cap is $70, so it looks like $15 of room is wasted. But the only other ad in Boston, ad_13, fails the uninstall limit (12% > 10%). Seattle's other ad, ad_12, is still pending. So no passing ad has room for the last $15, and it stays unspent. That is plan.md §0 line 10: money without evidence stays unspent. The sample answer is the same: $55, $110, $15.
 - **Try it yourself:** `.venv/bin/python code/tools.py case_01 compute_plan` and look at `booking_steps`, `not_funded` and `unallocated_budget_usd`.
+
+## B6 comparisons decision
+
+*Drafted by Claude for me to study. The wording is not mine.*
+
+### 12. When do we propose a test, and when do we say none is needed? (D13)
+**Who decided:** Claude recommended option A with one addition, I accepted.
+**Decision:** add a proposed test row only when the question asks for one, even if it does not fit the budget. When it does not ask but more evidence could change the plan, say in one sentence of the rationale what to test.
+**Why:** The sample answers add a test row only when asked. The problem statement also says, "When more evidence would change the decision, recommend a future A/B test." The one sentence covers that without adding a table nobody asked for. In case_88 the test is shown with `fits_budget` false, and the money split does not change.
+
+## B6 comparisons
+
+*Drafted by Claude for me to study (session S09, 2026-12-13). These are not my own answers. I still need to say them in my own words.*
+
+### 1. What B6 does
+
+B6 reads every finished **A/B test** the client had by as_of and reports both **arms** side by side, and, only when the question asks for a test, it designs a new one and the code works out its cost and finish date; a test that does not fit the money left is still shown (with `fits_budget` false) but never changes the money split.
+
+Words:
+- **A/B test** (a row group in ab_tests): two versions of an ad shown to similar people at the same time, so we can see which works better. A finished one is `analyzed`; a new one we suggest is `proposed`.
+- **arm**: one side of the test, for example "video" (arm_01) or "text only" (arm_02) in ab-test_01.
+- **varied / held fixed**: what is different between the arms / what stays the same. If two things changed at once, neither one alone gets the credit (trap T14).
+- **pooled**: when one arm ran on two deliveries of the same ad in the same market, we add their spend and results together (N8).
+- **rollout**: the real bookings for today (B5). The test is paid only from what the rollout leaves over.
+- **fits_budget / fits_deadline**: can the money left pay for the test? Can its result be ready by the date the client gave?
+
+### 2. One trap B6 handles: test price and timing (T15), case_88
+
+- The request: case_88 (IKEA, budget **$166**, as_of 2026-01-27). The client asks two things: book New York City and Chicago, then "tell us whether the balance can buy the model-check opening test in New York City", with a **January 31** result deadline.
+- The rollout first (B5): ad_01 in New York City costs $4.33 per request and passes at 8.33% (delivery_753, outcome-report_1505, secondary-report_822). It is capped at **$81** by ad-limit_13. ad_05 in Chicago costs $6.07 and passes at 8.89% (delivery_754, outcome-report_1507, secondary-report_823). It gets the Chicago cap, **$68**. So $166 − $81 − $68 = **$17** is left.
+- The test terms are not in the question. They are hidden in the reason text of **ad-limit_13**: the test slot starts January 28, it costs $22 per arm plus a $6 one-time readout setup, each arm needs 15 recipients, 18 can be assigned per arm per day, and review takes two more days.
+- **Without the defence**, three things can go wrong:
+  - forget the $6 fee and say the test costs $44
+  - pay for the test by taking money away from the rollout, for example by cutting Chicago, even though the problem statement says the unallocated amount comes from the rollout alone
+  - drop the test because it is too expensive, so the client never sees the answer to the question they asked
+- **With the defence (D13 and `test_feasibility()`):** the code computes 2 × $22 + $6 = **$50**. That is more than the **$17** left, so `fits_budget` is **false**. The timing is Jan 28 + 1 delivery day + 2 review days = **Jan 31**, so `fits_deadline` is **true**. The test row is still written, and the rollout stays $81 + $68 with $17 unallocated.
+- **One more guard:** each number the model gives for the test must be written in the quoted text. If it claims $23 per arm while the quote says $22, the fact is refused (`check_test_fact()`, line 90). The result Claude actually got was "per_arm_usd 23 is not written in the quote".
+- **How it is tested:** `test_case_88_does_not_fit_budget_but_is_still_proposed` in `code/tests/test_comparisons.py`. It also checks that the allocations are the same with and without the test facts. In S09 Claude made a copy of the code that leaves out the fee, and 4 tests failed.
+
+### 3. One function I can trace: `test_feasibility()`
+
+- **Where:** `code/comparisons.py`, line 152 (line numbers as of S09).
+- **What it does:** it takes the test price, the timing terms, the result deadline and the money left after the rollout. Then it works in this order:
+  1. cost = number of arms × price per arm + one-time fees
+  2. fits_budget = cost ≤ money left
+  3. delivery days = recipients needed per arm ÷ recipients per day, **rounded up**, because half a day still takes a whole day
+  4. result date = start date + delivery days + review days (the start date is day 0)
+  5. fits_deadline = result date ≤ deadline, and there are enough recipients per arm
+
+  Each step is written down in `steps`, so the arithmetic can be shown. Money is counted exactly (as fractions), never as rounded decimals.
+- **Tricky input:** case_88's terms, where the result lands **exactly on** the deadline day.
+- **Result Claude actually got** (run with `.venv/bin/python` in S09):
+  ```
+  cost = 2 x $22 + $6 = $50
+  available = budget - rollout = $17; fits_budget = 50 <= 17 is False
+  delivery days = ceil(15 / 18) = 1
+  result = 2026-01-28 + 1 + 2 days = 2026-01-31
+  sample 15 per arm <= 34 available per arm is True
+  fits_deadline = 2026-01-31 <= 2026-01-31 and enough recipients is True
+  ```
+  (`ceil` means "round up".)
+- **Why it is tricky:**
+  - The result is ready on January 31, the deadline itself. "On the deadline" counts as in time (≤, not <). A strict `<` would wrongly say no; in S09 that change made 3 tests fail.
+  - 15 ÷ 18 is less than one day, but it still takes one full day.
+  - If each arm needed 19 recipients instead of 15, Claude got `delivery days = ceil(19 / 18) = 2` and `result = 2026-01-28 + 2 + 2 days = 2026-02-01`, so `fits_deadline` becomes **false**. Ordinary rounding would give 1 day and the wrong answer. In S09 that change made 1 test fail.
+- **Try it yourself:** from the repo root, run `.venv/bin/python -m unittest discover -s code/tests -t code -p "test_comparisons.py" -v`, or read DECISIONS.md D13, which has the same numbers for case_88 and case_50.
