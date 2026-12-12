@@ -103,6 +103,16 @@ Also added in S04 at my request (not in plan.md B1):
 - `code/llm.py`: OpenRouter client (stdlib) with the token ledger plan.md puts in agent.py. One JSON line per call in `.cache/ledger.jsonl`, priced with D5. The key is never written. One test call made (`--ping`): 18 + 4 tokens, $0.000076, matching OpenRouter's own cost.
 - `code/tests/`: 37 unittest tests, no network, run with `.venv/bin/python -m unittest discover -s code/tests -t code`.
 
+## D8. Headline score
+
+Decided in session S05 (b2-scorer), 2026-12-13. I picked it from three options (allocation exact match, decision-metric agreement, allocation pair F1).
+
+**My decision:** I watch allocation exact match, because the client pays for the right split. In B3 and B4 I also check metric values and pass or fail results.
+
+- In `code/evaluate.py` this is `decision_exact`: allocations (ad, scope, USD) and `unallocated_budget_usd` both exactly right, per case, on dev. Printed first and marked HEADLINE; the other metrics explain a miss.
+- Metric values and pass or fail results = `metric_primary_value`, `metric_secondary_value`, `metric_meets_limit` (and the two status fields).
+- Baseline (B1 stub, `scratch/stub_samples.csv`): dev 2/28 (case_13 and case_34, whose samples also fund nothing), holdout 0/9. Every other metric 0%.
+
 ## plan.md §0: why I kept these lines
 
 Recorded in session S03 (plan), 2026-12-12. I did not write lines 8, 9 and 10 of §0 myself; they came from a draft and I kept them. My reasons, in my words (lightly edited for record IDs):

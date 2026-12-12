@@ -91,3 +91,45 @@ Words:
 - **Result Claude actually got** (run with `.venv/bin/python` in S04): `visible: ['ad-limit_09', 'ad-limit_10']`. Then `limits_in_force()` (line 155) keeps the newest one by `effective_on`: `in force: ad-limit_10 47.0`. So the limit is **$47**, not $42.
 - **Why it is tricky:** the newest limit ($42) looks like the right one, but it arrived after the decision. The filter must drop it, and then the newest of the *remaining* limits ($47) wins.
 - **How it is tested:** `.venv/bin/python code/main.py --check` prints "case_50 visible ad limits: got 2, want 2", and `code/tests/test_data.py` has `test_case_50_counts_two_ad_limits`. When Claude switched the filter off in S04, the check got 3 and failed. So the test really catches the mistake.
+
+## B2 scorer
+
+*Drafted by Claude for me to study (session S05, 2026-12-13). These are not my own answers. I still need to say them in my own words.*
+
+### 1. What B2 does
+
+The **scorer** (`code/evaluate.py`, a program that grades our answers) compares our output file with the 37 worked answers in `dataset/sample_output.csv`, case by case. The **headline** (the one number I watch most) is **allocation exact match** on the dev cases: the money given to each ad in each place, and the money left over, must both be exactly right. The empty stub from B1 gets 2/28 on dev because it gives every case $0, and two worked answers also give $0: case_13 (it funds nothing and leaves all $200) and case_34 (its budget is $0).
+
+Words:
+- **allocation**: how much money we give to one ad in one place (one **scope**, for example one city).
+- **dev cases**: the 28 worked answers I am allowed to look at while I build. The other 9, the **holdout**, are kept for one final, honest check.
+- **stub**: a simple placeholder version that runs but does not decide anything yet.
+
+### 2. One trap the scorer handles: null is not 0, case_12
+
+- In case_12, ad_52 in the Midwest (scope_101) has a **pending** return rate: the result was not known yet on the decision date (secondary-report_217, it settles 2026-12-17). The worked answer writes its value as `null` (meaning "we cannot report a number") and `meets_limit` as `null` (meaning "we cannot say pass or fail").
+- `0` means something different: "we measured it and it was zero". If our agent wrote 0, it would claim the ad had no returns at all, which would make the ad look perfectly safe.
+- Without the defence: a common shortcut in code is `float(value or 0)`, which turns `null` into 0. Then a scorer would say "0 equals null, correct!" and the mistake would be hidden. Claude ran this shortcut: `null vs 0 -> True` (wrongly counted as a match).
+- With the defence: the function `_num_eq()` (`code/evaluate.py`, line 41) says two values match only if both are null, or both are numbers close to each other. Claude ran it: `null vs 0 -> False`.
+- Result on the whole case, when Claude changed only that one row to value 0 and meets_limit false: secondary value **7 of 8** rows right, meets_limit **7 of 8** right. So the scorer catches the one wrong row.
+
+### 3. One function I can trace: `score_case()`
+
+- **Where:** `code/evaluate.py`, line 112.
+- **What it does:** it takes one worked answer row and one of our rows for the same case. It turns the money list into a small table: (ad, scope) → dollars. The order of the list does not matter, and 75 equals 75.0. Then it checks four things: the allocations, the **decision metrics** (the numbers and pass or fail results for each ad), the **comparisons** (A/B tests, where two versions of an ad are tested against each other) and the **evidence** (the record IDs we cite). It returns a small summary for that case. If our row is missing or broken, it scores 0 instead of crashing.
+- **Tricky input:** case_12, with $1 moved from one place to the other. The budget is $125.
+
+| ad | scope | worked answer | our test row |
+|---|---|---|---|
+| ad_53 | scope_101 (Midwest) | $75 | $74 |
+| ad_53 | scope_46 (Northeast) | $50 | $51 |
+| left over | | $0 | $0 |
+
+- **Why it is tricky:** almost everything looks right. Same ads, same places, the total is still $125, and the left-over money is still $0. A loose scorer would give full marks.
+- **Result Claude actually got** (run with `.venv/bin/python` in S05):
+  - `decision_exact False`: the headline fails.
+  - `alloc_exact False`: the money split is wrong.
+  - `unalloc_exact True`: the left-over money ($0) is right.
+  - `pairs (2, 2, 2)`: both (ad, scope) pairs are right (2 found, 2 given, 2 expected).
+- **What this teaches:** the pairs can be right while the dollars are wrong. That is why I watch exact match, not only pairs: the client pays for the right split.
+- **How it is tested:** `code/tests/test_evaluate.py` has `test_one_dollar_off_misses_headline` and `test_null_is_not_zero`.
