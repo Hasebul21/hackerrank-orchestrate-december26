@@ -48,3 +48,51 @@ Sample output: `allocations_json` = ad_53/scope_101 $75, ad_53/scope_46 $50. Rat
 - **Open:** neither sample has `incentive_cost_usd`. In `marketing_requests.csv`, 10 net_value rows have `incentive_cost_usd` set, and 6 net_value rows have neither value column set (their per-unit values are only in the question text, e.g. case_36). How these two cases enter the formula is not yet verified against any sample.
 
 Scripts: `scratch/trace_case.py` (record dump), `scratch/check_net_value.py` (formula check).
+
+## D2. Video frame tool
+
+Decided in session S03 (plan), 2026-12-12. I picked it from three options (imageio-ffmpeg, opencv-python-headless, segments only).
+
+**My decision:** use `imageio-ffmpeg`. It is a pip package with its own ffmpeg binary, so a clean clone works with no system install (this Mac has no ffmpeg, cv2 or PyAV). Pull one frame at each segment boundary and send the frames to the model as images, only when the question asks about a video opening or shot.
+
+- Example: sample case_34, ad_13 (`media/starbucks/scheduled-pickup-1094349916323568.mp4`), delivery_520. Frames at 0 s, 3 s, 4 s and 7.8 s, from video-segment_443, _444, _473 and _474. The worked answer cites video-segment_473 (00:04–00:07.8, 29 CTA clicks from 549 starts).
+- Timestamps in the output come from the segment bounds; frames are only for describing what is on screen.
+
+## D3. Tie rule
+
+Decided in session S03 (plan), 2026-12-12. I picked it from three options (lower secondary rate, more outcomes then ad_id, split the scope cap).
+
+**My decision:** when two passing ads tie exactly on the primary metric in one scope, the ad with the lower secondary rate wins (more room under the limit). For a `>=` limit, the higher rate wins. If they are still tied: more qualifying outcomes, then the lower ad_id. The tie rule runs after eligibility, the secondary limit and any wording the question requires.
+
+- Example: case_326 scope_1240. ad_58 and ad_61 both cost $4.81 per cross-post (45 each on $216.54, outcome-report_4582 and outcome-report_4584). ad_61 wins at 8.20% (secondary-report_2219) over ad_58 at 9.68% (secondary-report_2218).
+- case_599 still picks ad_58, because its required wording (calendar-first, no checklist) removes ad_61 before the tie rule.
+- No sample has an exact tie, so this rule has no worked-answer check.
+- case_43 has no cost tie (ad_41 $4.15, ad_42 $7.54). Its only tie is a date tie: outcome-report_1643 is dated exactly on as_of (2026-03-24). The samples count such reports (ab-test_32, secondary-report_581, ad-limit_01), so the cutoff is inclusive.
+
+## D4. Pending rule
+
+Decided in session S03 (plan), 2026-12-12. I picked it from three options (never fund and report pending, never fund and ignore question bounds, fund if it settles by the deadline).
+
+**My decision:** never fund an ad whose primary or secondary result is pending at as_of. Report it with status `pending`, value `null` and `meets_limit: null`. A result that settles after as_of is never used, even if it settles before the deadline. If the question itself gives a bound for the pending result, decide on the worst case and say so in the finding.
+
+- Example: case_01 Seattle ad_12, secondary-report_04 pending (settles 2026-06-08, after as_of 2026-06-05). secondary-report_05 (0/28, reported 2026-06-08) is ignored.
+- Example: case_58 ad_184, outcome-report_5213 pending (settles 2026-09-01, after the 2026-08-31 deadline). ad_131 is funded instead.
+- Question bound: case_642 ad_191, secondary-report_2494 pending. The question gives 0 of 98 adjudicated plus 2 unresolved on a fixed 100, so the worst case is 2% (meets ≤ 2%).
+- Status label for a question bound: `projected`, not `confirmed`, because the result has not settled by the cutoff. case_642 ad_191 secondary: value 2, status `projected`, meets_limit true. The finding says it is the worst case of 0 to 2 misroutes in 100.
+- Matches the samples: in all 64 pending rows meets_limit is null, and no sample funds a pending ad.
+
+## D5. Runtime model
+
+Decided in session S03 (plan), 2026-12-12.
+
+**My decision:** the agent runs on `anthropic/claude-sonnet-5.5` through OpenRouter. The model ID comes from `OPENROUTER_MODEL` and the key from `OPENROUTER_API_KEY`, both in the git-ignored `.env`. Price for the usage report: $2 per million input tokens and $10 per million output tokens.
+
+## plan.md §0: why I kept these lines
+
+Recorded in session S03 (plan), 2026-12-12. I did not write lines 8, 9 and 10 of §0 myself; they came from a draft and I kept them. My reasons, in my words (lightly edited for record IDs):
+
+**Line 8, "does not fund pending results unless the question gives a safe worst case".** If I say "never fund pending results", that is wrong for case_642. The result there is not final yet. But we know 98 payments were checked and none went to the wrong place. Only 2 are left. Even if both are wrong, that is 2 out of 100, or 2%. The limit is 2%, so it passes. So we can give money to ad_191, and we mark the number as projected, because it is not final. In case_643, 1 payment already went wrong. With 2 more it could be 3%. That is over the limit, so that ad gets no money. (Records: secondary-report_2494 for case_642, secondary-report_2497 for case_643; see D4.)
+
+**Line 9, the case_50 trap.** I kept it because I checked case_50 by hand: I ran the ad limit query in my terminal. It is also easy to explain. We decide on January 27. The $42 limit was reported on January 28, so we could not know it yet. That is why we use the $47 limit. It shows the most important rule: do not use information from the future. (Records: ad-limit_11 $42 reported and effective 2026-01-28; ad-limit_10 $47 applies. The full rule also needs effective_on ≤ as_of, as case_62 ad-limit_139 shows; see plan.md N1.)
+
+**Line 10, "money without evidence stays unspent".** We cannot always put all the money on the best ad, because a city or an ad can have a spending limit. In case_50 we have $166. The New York ad can take only $47, and Chicago can take only $68. That is $115, so $51 stays unspent. Spending it anyway would break a limit or rest on a guess. The task also says to leave money unspent when we cannot support it, and to explain what would change the plan. (Records: ad-limit_10 for ad_01 in scope_287; scope_288 cap $68 for ad_05; problem_statement.md: "Leave unsupported spending unallocated and explain what would change the plan.")
