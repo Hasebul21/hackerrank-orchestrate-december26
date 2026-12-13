@@ -166,10 +166,86 @@ class ToolsTest(unittest.TestCase):
         wrong_ad = t.record_question_fact("unit_value", 25, "$25 for ad_11", ad_id="ad_09")
         self.assertFalse(wrong_ad["accepted"])
         self.assertIn("names ad_11, not ad_09", wrong_ad["error"])
-        for value in (True, "22", None):
+        for value in (True, "twenty-two", None):
             self.assertFalse(t.record_question_fact("unit_value", value, q09,
                                                     ad_id="ad_09")["accepted"], value)
         self.assertEqual([f["value"] for f in t.facts], [22])
+
+    def test_required_wording_needs_applies_to_and_test_wording_is_not_rollout(self):  # S11
+        t = self.tools("case_50")
+        q = "surfaces the eligible dresser model check before people request a free kit"
+        self.assertIn("applies_to", t.record_question_fact("required_wording", False, q,
+                                                           ad_id="ad_05")["error"])
+        # The wording sits in "IKEA wants a New York City test that ...": it is the test's.
+        res = t.record_question_fact("required_wording", False, q, ad_id="ad_05",
+                                     applies_to="rollout")
+        self.assertFalse(res["accepted"])
+        self.assertIn("test request", res["error"])
+        res = t.record_question_fact("required_wording", False, q, ad_id="ad_05",
+                                     applies_to="test")
+        self.assertTrue(res["accepted"])
+        self.assertEqual(res["fact"]["applies_to"], "test")
+        self.assertEqual(t.compute_plan()["unallocated_budget_usd"], 51)
+        # case_599: a placement-approval condition is a rollout fact.
+        t = self.tools("case_599")
+        q = "Placement approval requires the shipped creative to use calendar-first text proof"
+        self.assertTrue(t.record_question_fact("required_wording", False, q, ad_id="ad_61",
+                                               applies_to="rollout")["accepted"])
+        self.assertEqual([(a["ad_variant_id"]) for a in t.compute_plan()["allocations"]],
+                         ["ad_58"])
+
+    def test_required_wording_latest_check_of_an_ad_wins(self):  # S11: case_303, case_536
+        t = self.tools("case_599")
+        q = "Placement approval requires the shipped creative to use calendar-first text proof"
+        for value in (False, True):  # the model corrects ad_58
+            t.record_question_fact("required_wording", value, q, ad_id="ad_58",
+                                   applies_to="rollout")
+        t.record_question_fact("required_wording", False, q, ad_id="ad_61", applies_to="rollout")
+        self.assertEqual([(f["ad_id"], f["value"]) for f in t.facts], [("ad_58", True),
+                                                                        ("ad_61", False)])
+        self.assertEqual([a["ad_variant_id"] for a in t.compute_plan()["allocations"]], ["ad_58"])
+
+    def test_missing_unit_value_is_said_in_the_plan(self):  # S11: case_36 fallback
+        t = self.tools("case_36")
+        plan = t.compute_plan()
+        self.assertEqual(plan["allocations"], [])
+        self.assertEqual(plan["missing_value_sentence"],
+                         "The per-unit value the question gives for ad_09, ad_11 was not "
+                         "applied, so their net value cannot be computed and they are not funded.")
+        import agent
+        self.assertIn(plan["missing_value_sentence"], agent.code_rationale(plan))
+        t.record_question_fact("unit_value", 22, "$22 per qualifying unit for ad_09", ad_id="ad_09")
+        t.record_question_fact("unit_value", 25, "$25 for ad_11", ad_id="ad_11")
+        plan = t.compute_plan()
+        self.assertIsNone(plan["missing_value_sentence"])
+        self.assertEqual([(a["ad_variant_id"], a["allocation_usd"]) for a in plan["allocations"]],
+                         [("ad_09", 125)])
+        # Not a question-value case: no sentence.
+        self.assertIsNone(self.tools("case_50").compute_plan()["missing_value_sentence"])
+
+    def test_secondary_bound_counts_must_be_in_the_quote(self):  # S11: case_01 dev miss
+        t = self.tools("case_642")
+        q = "The audit handoff records 0 misroutes among the 98 adjudicated checkouts."
+        self.assertTrue(t.record_question_fact("secondary_bound", {"failures": 0, "unresolved": 2,
+                                               "denominator": 100}, q)["accepted"])
+        t = self.tools("case_01")
+        res = t.record_question_fact("secondary_bound", {"failures": 0, "unresolved": 0,
+                                     "denominator": 28}, "Explain why the pending Seattle text "
+                                     "result cannot change today's booking")
+        self.assertFalse(res["accepted"])
+        self.assertIn("failure count", res["error"])
+
+    def test_unit_value_sent_as_text_is_read_as_a_number(self):  # S11: case_36/158/569
+        # Haiku sent "22" for 12 turns and the case fell back; text that is only a number
+        # is now read as that number, and the quote check still applies.
+        t = self.tools("case_36")
+        for text in ("22", "22.0", "$22"):
+            res = t.record_question_fact("unit_value", text, "$22 per qualifying unit for ad_09",
+                                         ad_id="ad_09")
+            self.assertTrue(res["accepted"], text)
+            self.assertEqual(res["fact"]["value"], 22)
+        self.assertFalse(t.record_question_fact("unit_value", "30", "$22 per qualifying unit for "
+                                                "ad_09", ad_id="ad_09")["accepted"])
         plan = t.compute_plan()
         self.assertEqual([r["primary"]["value"] for r in plan["decision_metrics"]
                           if r["ad_variant_id"] == "ad_09"], [4819.36])
@@ -182,7 +258,7 @@ class ToolsTest(unittest.TestCase):
         bad = t.record_question_fact("min_outcomes", 500, quote)
         self.assertFalse(bad["accepted"])
         self.assertIn("500 is not written in the quote", bad["error"])
-        for value in (True, 0, -9, 9.5, "9", None):
+        for value in (True, 0, -9, 9.5, "nine", None):
             self.assertFalse(t.record_question_fact("min_outcomes", value, quote)["accepted"],
                              value)
         self.assertEqual([f["value"] for f in t.facts], [9])

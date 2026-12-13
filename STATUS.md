@@ -1,10 +1,10 @@
 # Status
 
-Updated 2026-12-13, session S10 (b7-agent). Not committed yet.
+Updated 2026-12-13, session S11 (b8-evaluator). S11 changes not committed yet.
 
 ## Where we are
 
-B7 (model agent) is built and run on 5 dev cases. The model records question facts and writes text; code writes every number (D14, option A). `verify.verify_draft()` gates each draft (rule IDs S1, R1-R2, C1-C4, K1-K3, T1-T3); one retry, then the code-only row. Tests 142 OK. 5 dev cases: decision exact 5/5, evidence recall 58% (was 0%), $0.123 per case. Next: B8 (workers, evaluation.md, usage_report.md, full run), after the open B7 items below.
+B8 is built and the full run is done on `anthropic/claude-haiku-5.5` (your switch for cost, D5). `output.csv` at the repo root: 500 rows, validator VALID. Evaluator (D15, your choice: FAIL only for a hard rule): 417 PASS, 83 WARN, 0 FAIL. Run `s11-haiku-full-500`: 2,356 calls (0 failed), 21,693,398 input (18,233,321 cached, 3,454,201 written) + 2,213,402 output tokens, $1.7214 ($0.0034 per request; OpenRouter reports the same). Samples on Haiku: dev 27/28, holdout 9/9. Tests 168 OK. Open, for you: the required_wording rule changed 33 allocations against the code-only plan, and at least case_50 is wrong (below); 3 of the 6 unit_value cases fell back and fund nothing. README is not finished, and the clean-clone check and packaging are not done.
 
 | Session | Step | State |
 |---|---|---|
@@ -17,10 +17,15 @@ B7 (model agent) is built and run on 5 dev cases. The model records question fac
 | S07 | B4 metrics, D4 confirmed, D6 | done, committed (69b0e30) |
 | S08 | B5 allocation, decision D12 | done, committed (ba3568e) |
 | S09 | B6 comparisons, decision D13 | done, committed (9390729) |
-| S10 | B7 model agent, decision D14 | built, 5 dev cases run; awaiting review and commit |
-| next | B8 evaluator and full run | not started |
+| S10 | B7 model agent, decision D14 | done, committed (1bca668) |
+| S11 | B7 open items; B8 evaluator, workers, full run (Haiku 5.5), decision D15 | full run done; README, clean-clone check and packaging not done; awaiting review and commit |
 
 ## What exists in code/
+
+- New in S11 (B8): `evaluate.py` review section: `review_case()` (the function to trace) with `Raw` (its own read-only SQL on the 8 sqlite files; never data.py, metrics.py or allocate.py), `raw_pair()` (pooled spend, outcomes, secondary counts from the latest report on or before as_of), `limit_in_force()`, `HAND_CHECKS` and `hand_check()` (15 hand-traced scored cases from plan.md §5 and B5), `usage()` / `usage_report_md()`, `evaluation_md()`. `code/evaluation/main.py`: the evaluator entry point; writes `code/evaluation/evaluation.md` (method, summary, sample scores, hand checks, one verdict per scored case with reason, records checked and steps) and `code/evaluation/usage_report.md` (from the ledger lines of one run). `main.py --agent --workers N --run-id X [--runs-dir]`: thread pool, each case saved at once to `.cache/runs/<run_id>/<case_id>.json`, a rerun skips saved cases, output written from the saves in input order; one Dataset per case (sqlite cannot cross threads, caught by a test); the run banner prints the model. `llm.py`: ledger lock for parallel workers; `PRICES` per model (Sonnet 5.5, Haiku 5.5); no own price for an unknown model. Tests: `test_review.py` (20 new), `test_llm.py` (+1).
+- Traces: `code/traces/` holds exactly the 500 scored traces of `s11-haiku-full-500`. Moved aside (not deleted): the 28 Sonnet dev traces (`.cache/traces/s11-dev28b/`), the Sonnet partial full run (`.cache/runs/s11-full-500-sonnet-partial`, `.cache/traces/s11-full-500-sonnet-partial`, 78 cases, $3.50). Haiku sample traces: `.cache/traces/s11-haiku-samples37/`.
+
+- New in S11: `evidence.py` (`code_refs()`: case, eligible scopes with cap, the outcome and secondary report of every decision row, the delivery only for funded rows, the ad limit in force or that bounded a booking, analyzed comparisons, limits behind a proposed test's facts; each with a short detail from the record's own values. `merge()`: the model's refs first, then code refs for IDs it did not cite). `Tools.compute_plan()` returns `evidence_refs`; the agent strips them from the compute_plan result it sends the model, and `verify.allowed_numbers()` ignores them. `code_row()` fills `evidence_refs_json` with them, so the code-only output (no `--agent`) now differs from S09/S10 in that column only (checked on all 500, VALID). `agent.cache_marked()`: two cache breakpoints (`cache_control` ephemeral, 5-minute TTL) on the outgoing copy only: the system prompt and the last message; traces stay unmarked. `llm.py` reads `usage.prompt_tokens_details.cached_tokens` and `cache_write_tokens` into the ledger and prices them (read $0.10/M, write $2.50/M, the rest $2/M); ledger, trace and `main.py` lines show cached and written tokens. Prompt: rationale layout of 4 slots (funded; why not the others; what would change the plan; the D13 sentence or a figure the question asks for); the last two always stay. Tests: 5 new (test_agent 3, test_llm 2).
 
 - New in S10: `agent.py` (`run_case()` tool loop on OpenRouter with `submit_draft`; `build_row()` and `merge_comparisons()` put the model's text into the code's plan; `code_row()` and `code_rationale()` moved here from main.py; traces to `code/traces/<case_id>.json` with images as file paths and a key scan before saving; `ledger_summary()`). `verify.py` (`verify_draft()`, the function to trace; `known_ids()`, `allowed_numbers()`, `ungrounded()`). `prompts/agent_system.md`. `main.py --agent [--run-id X] [--traces DIR]`; without `--agent` the output is byte for byte the S09 one (checked on all 500). `evaluate.py --cases` scores a subset of a split. Tests: `test_verify.py` (14), `test_agent.py` (7, fake model).
 
@@ -30,6 +35,44 @@ B7 (model agent) is built and run on 5 dev cases. The model records question fac
 - `tools.py`: `compute_plan()` now returns `allocations`, `unallocated_budget_usd`, `booking_steps` (each with `stopped_by`: budget, scope cap or ad limit ID), `ranking` and `not_funded` (with reasons), plus the B4 fields.
 - `main.py`: rows carry the computed allocation; rationale is a code-written line from the booking steps (fallback; the model writes the real one in B7).
 - `tests/`: 100 tests (21 new in `test_allocate.py`; `test_output.py` case_01 now expects 110/55/15).
+
+## Last verified (S11, fixes after B8; awaiting your review, full rerun not done)
+
+- Your two fixes, plus two gaps found while checking (DECISIONS.md D16). Tests 176 OK. Mutation checks, each fails a test: T4 off, the test-sentence guard off, the scope ignored, no number coercion.
+- Cause of the three 12-turn fallbacks (case_36, case_158, case_569): Haiku sent unit_value as the string "22"; the tool rejected it ("must be a number") every time, up to 12 turns. Fixed: text that is only a number is read as that number (the quote check still applies); the plan carries `missing_value_sentence` when a question-given value is still missing, the verifier requires it (T4) and the fallback rationale includes it.
+- Haiku runs with the final code: dev 28 (`s11-fix3-dev28`): decision exact 28/28, metric fields 212/212, comparisons 6/6, evidence recall 570/583 (two earlier fix runs: 564 and 574; gate 572: variance in model-cited refs). Check run (`s11-fix3-check`, 40 cases: the 34 wording-changed cases + the 8 hand cases): case_50 $51 unallocated, case_326 ad_61, case_599 ad_58, case_36 ad_09 $125, case_158 ad_123 $155, case_569 ad_51 $125, case_642/643 as traced. 3 fallbacks there (case_71, case_75, case_249: verifier rejected 2 drafts).
+- The 34 wording-changed cases are in `scratch/s11_rw34_cases.txt`; the per-ad judgment still varies between runs (case_61, case_303, case_572 differ between two runs of the same code).
+- Spend for this fix turn: $0.91 (7 Haiku runs).
+
+## Last verified (S11, B8)
+
+- Plan bullets and your D15 choice given before coding. Tests: 168 OK (`.venv/bin/python -m unittest discover -s code/tests -t code`), Python 3.9.6, py_compile OK, no 3.10+ syntax, `main.py --check` passes. Mutation checks on the review, each fails a test: ignoring effective_on, reports after as_of treated as visible, `>=` ignored, pending primary not checked, scope caps not checked, own campaign not visible.
+- Dry run on the code-only scored output (`scratch/s11_code_scored.csv`): 0 FAIL; R1 recomputed every confirmed metric from the raw rows with no difference in 500 rows.
+- Measure first (plan.md B8), Sonnet, 5 dev cases on 5 workers (`s11-measure5`): $0.3285, $0.066 per case, 26 s wall. Then you switched to Haiku 5.5. Preflight: shell had the Sonnet ID from session start (runs now prefixed with `OPENROUTER_MODEL=anthropic/claude-haiku-5.5`); prices fixed per model (ours = OpenRouter's on every Haiku call); `temperature: 0`, tools, images (case_34 frames read right) and caching work.
+- Quality gate, Haiku, 37 samples (`s11-haiku-samples37`, `scratch/s11_haiku_samples37.csv`, 123 s on 8 workers, $0.1722): dev decision exact 27/28 (miss: case_17, required_wording), metric fields 212/212, comparisons 6/6, evidence recall 572/583 (98.1%); holdout decision exact 9/9, metric fields 58/58, comparisons 3/3, evidence recall 162/169 (95.9%). This is the holdout score of B8 (second look; the first was S08). 0 fallbacks, 4 retries.
+- Full run, Haiku, run `s11-haiku-full-500` (4 chunks of 125 on 8 workers, then a final call that skipped all 500 saved cases and wrote `output.csv`; about 23 min): 500 rows, validator VALID. 8 code fallbacks: verifier rejected 2 drafts in case_109, case_246, case_249, case_376, case_394; no draft in 12 turns in case_36, case_158, case_569 (all three are unit_value cases). 75 more cases were accepted on the retry. Ledger: 2,356 calls (0 failed), 21,693,398 input (18,233,321 cached, 3,454,201 written) + 2,213,402 output tokens, $1.7214 (OpenRouter $1.7214).
+- Evaluator (`code/evaluation/main.py --run-id s11-haiku-full-500 --samples scratch/s11_haiku_samples37.csv`): 417 PASS, 83 WARN (V1 83: 75 retries + 8 fallbacks; D6 4), 0 FAIL. The first run showed 9 FAILs, all E2 on the case's own campaign ID; evaluator bug, fixed with a test, no output change. Hand-traced 13/15: **case_50** funds ad_01 $47 but not ad_05 Chicago $68 ($119 unallocated, want $51): the model recorded required_wording false for ad_05 from "surfaces the eligible dresser model check before people request a free kit", a wording for the New York test, and the S08 rule removed ad_05 everywhere. **case_36** funds nothing (code fallback, no unit_value fact; want ad_09 $125).
+- Model facts vs the code-only plan: 35 of 500 allocations differ; 33 of them come from required_wording facts (61 cases have one), 1 from required_wording + secondary_bound (case_139), 1 from secondary_bound (case_642, as traced). How many of the 33 are right is not known without an answer key; case_326 and case_599 are right, case_50 is wrong.
+- OpenRouter spend in S11: $9.49 (3,202 calls, all S11 runs and pings).
+
+## Last verified (S11, pre-B8)
+
+- `.venv/bin/python -m unittest discover -s code/tests -t code`: 147 tests OK. `main.py --check` passes. Mutation checks, each fails 1 test: merge switched off, cache marking switched off, cached tokens priced at the full input rate.
+- Code refs alone on dev (no model): recall 553/583, 557 refs written (4 not in the samples); every detail passes the verifier's R1/R2 rules.
+- 5 dev cases (case_01, 03, 12, 13, 34), before and after:
+
+| Run | Evidence recall | Cost | Calls | Input tokens (cached / written) | Output | Rationale sentences |
+|---|---|---|---|---|---|---|
+| S10 `s10-b7-dev5` | 51/88 (58.0%) | $0.6133 | 21 | 250,827 (no cache) | 11,164 | 5, 5, 5, 6, 4 |
+| S11 `s11-dev5` (refs + cache + first prompt line) | 83/88 (94.3%) | $0.3112 | 20 | 242,160 (174,933 / 67,173) | 12,570 | 6, 6, 4, 5, 6 |
+| S11 `s11-dev5b` (4-slot layout) | 84/88 (95.5%) | $0.2815 | 19 | 229,251 (164,120 / 65,079) | 10,232 | 5, 4, 4, 5, 3 |
+
+  The first prompt line ("aim for 4") did not shorten the rationales; the 4-slot layout did. Decision exact 5/5, metrics 31/31 and comparisons 3/3 in all three runs. Our cost equals OpenRouter's in each run.
+- All 28 dev cases, run `s11-dev28` (`scratch/s11_dev28.csv`, 405 s sequential): decision exact 28/28, alloc pairs 45/45, metric fields 212/212, comparisons 5/6, evidence recall 569/583 (97.6%). Fallbacks 0. Verifier: 27 accepted first try, 1 rejected once (case_09, T3: 956 characters), accepted on retry. Rationale sentences: 3 (2 cases), 4 (22), 5 (4); average 4.07. Ledger: 107 calls (0 failed), 1,374,940 input (1,047,593 cached, 327,073 written) + 54,949 output tokens, $1.4725 (OpenRouter reports the same); $0.053 per case. Estimate for 500: about $26.
+- Comparisons miss: case_30. The model recorded `test_requested` false (quote "Credit one review per eligible developer ..."), but the question asks to "write a testable sentence ... and specify the qualifying review result that would justify switching the copy". The code-only run proposes a test here (keyword fallback); a model fact of false overrides it. Not fixed.
+- case_30 fix (your request, turn 3): the prompt's test_requested line now also counts a request for "a testable sentence, copy line or edit" or "the result or rule that would justify switching" to new copy or creative, and asks for the asking span as the quote (false: the part judged). Code does not override the model. Rerun of all 28, run `s11-dev28b` (`scratch/s11_dev28b.csv`, 426 s): decision exact 27/28, alloc pairs 44/45, metric fields 212/212, comparisons 6/6 (case_30 now true, quoting "Then write a testable sentence ..."), evidence recall 568/583 (97.4%). Fallbacks 0; 2 verifier rejections fixed on retry (case_03, case_06). The model's test_requested agrees with the D13 keyword check in all 28. Ledger: 115 calls, 1,521,043 input (1,143,147 cached, 377,606 written) + 57,462 output tokens, $1.6335 (OpenRouter the same).
+- The case_17 miss in `s11-dev28b`: the model recorded required_wording true for ad_73 and false for ad_71, ad_72, ad_74 (quote "Use the wording on the live ads ... which message can travel"). The S08 rule "when any ad is true, only true ads may be funded" then booked ad_73 in scope_63 ($59) instead of ad_71 (the sample). Two reruns of case_17 (`s11-case17-1`, `-2`, traces in `scratch/s11_traces_1`, `_2`) recorded no required_wording fact and match the sample. So this is run-to-run variance meeting a rule that is my choice, not a decision. Not fixed.
+- OpenRouter spend in S11: $3.7637 (6 runs: s11-dev5, s11-dev5b, s11-dev28, s11-dev28b, two case_17 reruns). Holdout not opened. Root output.csv not regenerated.
 
 ## Last verified (S10)
 
@@ -92,6 +135,16 @@ Dev: decision exact 28/28. Metric fields 212/212 (code-only, S09). B7 agent on 5
 Holdout, scored in S08 at your request (`scratch/b5_samples.csv`, all 37 samples, after the code was final; no code changed after seeing it): decision exact 9/9, alloc pairs 14/14, metric fields 58/58, comparisons 0/3. This is the first holdout score; plan.md B8 planned one score after dev freeze, so B8's holdout score is now a second look. case_16's sample allocation was also seen earlier in S08 (D12 note).
 
 ## Open items
+
+- Added in S11 (B8), for you to decide:
+  - **required_wording rule.** Now measured on the full run: it changed 33 allocations; case_50 and (on dev) case_17 are wrong in the same way (a wording fact about one placement or test removes an ad from every scope). Options as before: scope the fact per ad and scope, restrict the kind in the prompt to wording that is a condition for funding, or keep it. Any change must keep case_326, case_599, case_642 and case_643 as traced, then rerun the affected cases (or the full run, about $1.72).
+  - **unit_value cases.** 3 of 6 (case_36, case_158, case_569) used all 12 turns without a draft and fell back to the code plan, which funds nothing without the fact. Look at the traces before choosing a fix.
+  - B8 still to do: README (comparison use, evaluator, cost and nondeterminism with the measured numbers), the clean-clone check on the 37 samples, packaging.
+- Added in S11 (pre-B8), for you to decide before B8:
+  - **required_wording rule (case_17).** One fact true for one ad makes every other ad unfundable in every scope. In case_17 the question asks which message "can travel" to the other market, so the sample still funds ad_71 in its own market. The model recorded such facts in 1 of 3 runs. Options: scope the fact (true/false per ad and scope, so it only filters the scope the question names), restrict the kind in the prompt to questions that require a wording for funding, or keep it as is. Scored cases case_642 and case_643 (S08) depend on this rule, so any change must keep their results (ad_191 $140; nothing for ad_191).
+  - Fixed in S11 (your request): **case_30 test_requested** by a prompt line; comparisons 6/6 on dev.
+  - case_01 still writes 5 rationale sentences (the 5th repeats the test idea). T3 allows 6; no code cut, as you decided.
+- Done in S11: the three S10 items below (evidence recall, rationale length, cost).
 
 - Added in S10 (B7), for you to decide before B8:
   - **Evidence recall 58%.** The model names outcome reports inside a secondary ref's detail instead of as their own source_id (case_13 11/21, case_03 5/25). Option: one prompt line ("give each report its own source_id: the outcome and the secondary report of every decision row") or code-added refs from `metric_basis`.

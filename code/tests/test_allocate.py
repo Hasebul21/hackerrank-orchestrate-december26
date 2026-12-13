@@ -164,10 +164,34 @@ class AllocateTest(unittest.TestCase):
                          [("ad_61", "scope_1240", 135)])
 
     def test_case_599_wording_removes_ad_61(self):  # T18
-        facts = [dict(kind="required_wording", value=True, quote=WORDING_599, ad_id="ad_58"),
-                 dict(kind="required_wording", value=False, quote=WORDING_599, ad_id="ad_61")]
+        facts = [dict(kind="required_wording", value=True, quote=WORDING_599, ad_id="ad_58",
+                      applies_to="rollout"),
+                 dict(kind="required_wording", value=False, quote=WORDING_599, ad_id="ad_61",
+                      applies_to="rollout")]
         self.assertEqual(_pairs(self.plan("case_599", facts)["allocations"]),
                          [("ad_58", "scope_1358", 135)])
+
+    def test_test_wording_never_removes_an_ad(self):  # S11 rule: case_50
+        q = "surfaces the eligible dresser model check before people request a free kit"
+        base = _pairs(self.plan("case_50", [])["allocations"])
+        facts = [dict(kind="required_wording", value=True, quote=q, ad_id="ad_01",
+                      applies_to="test"),
+                 dict(kind="required_wording", value=False, quote=q, ad_id="ad_05",
+                      applies_to="test")]
+        plan = self.plan("case_50", facts)
+        self.assertEqual(_pairs(plan["allocations"]), base)
+        self.assertEqual(plan["unallocated_budget_usd"], 51)
+
+    def test_rollout_wording_removes_only_the_named_ad_and_scope(self):  # S11 rule
+        facts = [dict(kind="required_wording", value=False, quote=WORDING_599, ad_id="ad_61",
+                      applies_to="rollout", scope_id="scope_9999")]  # another scope: no effect
+        self.assertEqual(_pairs(self.plan("case_599", facts)["allocations"]),
+                         _pairs(self.plan("case_599", [])["allocations"]))
+        # A true fact alone no longer removes the other ads.
+        only_true = [dict(kind="required_wording", value=True, quote=WORDING_599, ad_id="ad_58",
+                          applies_to="rollout")]
+        self.assertEqual(_pairs(self.plan("case_599", only_true)["allocations"]),
+                         _pairs(self.plan("case_599", [])["allocations"]))
 
     def test_case_36_unit_value_picks_ad_09(self):  # T1
         facts = [dict(kind="unit_value", value=22, quote="$22 per qualifying unit for ad_09",

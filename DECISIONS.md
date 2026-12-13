@@ -94,9 +94,17 @@ Decided in session S03 (plan), 2026-12-12. I picked it from three options (never
 
 ## D5. Runtime model
 
+*Replaced by D17: the runtime model is now `anthropic/claude-haiku-5.5`. Kept for the record.*
+
 Decided in session S03 (plan), 2026-12-12.
 
 **My decision:** the agent runs on `anthropic/claude-sonnet-5.5` through OpenRouter. The model ID comes from `OPENROUTER_MODEL` and the key from `OPENROUTER_API_KEY`, both in the git-ignored `.env`. Price for the usage report: $2 per million input tokens and $10 per million output tokens.
+
+**Changed in session S11 (b8-evaluator), 2026-12-13, my decision: `anthropic/claude-haiku-5.5`, for cost.** I set it in `.env`. Prices (USD per million tokens): input $0.10, output $0.50, cache reads $0.01, cache writes $0.125. The input and output prices were checked against OpenRouter's cost on the first call (18 + 4 tokens = $0.0000038); the cache prices against every call of the case_34 run (ours equals OpenRouter's). `llm.PRICES` now holds one row per model (Sonnet kept); a model with no row gets no own cost, only OpenRouter's.
+
+- Preflight (S11): the coding session's shell still had the Sonnet ID from session start, and `llm.load_env()` does not override a set variable, so runs were started with `OPENROUTER_MODEL=anthropic/claude-haiku-5.5` in front; `main.py` now prints the model at the start of a run. `temperature: 0`, tool calls, image input (case_34 frames) and prompt caching all work on Haiku.
+- Quality gate (S11, run `s11-haiku-samples37`, all 37 samples): dev decision exact 27/28 (case_17, the required_wording rule, the same miss Sonnet had once), holdout 9/9, metric fields 270/270, comparisons 9/9, evidence recall 98.1% dev / 95.9% holdout, 0 fallbacks. $0.1722 for 37 cases ($0.0047 per case; Sonnet: $0.053-0.066).
+- A partial Sonnet full run (78 cases saved, $3.50) was moved aside to `.cache/runs/s11-full-500-sonnet-partial` and `.cache/traces/s11-full-500-sonnet-partial`, so the submitted run uses one model.
 
 ## D6. Incentive formula (net_value with incentive_cost_usd)
 
@@ -248,3 +256,38 @@ Decided in session S10 (b7-agent), 2026-12-13. I picked option A from three (A m
 - Calibration (S10): on the 28 dev sample texts, R1, R2, C1-C4 and K1-K3 reject nothing; only T2 fires (25 of 28), because the samples rarely say what would change the plan and plan.md B7 asks for it.
 - Where it lives: `code/agent.py` (`run_case`, `build_row`, `merge_comparisons`, `code_row`), `code/verify.py`, `code/prompts/agent_system.md`. Tests: `code/tests/test_verify.py` (14), `code/tests/test_agent.py` (7, fake model, no network). Mutation checks: switching off R2, switching off T2, or letting the merge copy every model key each fail 2 tests.
 - Dev check (S10, 5 cases, run `s10-b7-dev5`): decision exact 5/5, metric fields 31/31, comparisons 3/3, the same as the code-only run; evidence recall 51/88 (code-only 0/88). Verifier accepted all 5 on the first try, no fallback.
+
+## D15. What counts as a fail in the evaluator (B8)
+
+Decided in session S11 (b8-evaluator), 2026-12-13. I picked option 1 of three (1 hard limits only, 2 hard limits plus code fallback, 3 any finding). I accepted the agent's recommendation; the reasons below are the agent's, not yet in my words.
+
+**My decision:** a scored case FAILS only when a hard rule breaks. A code fallback, a verifier retry or a soft finding is a WARN.
+
+- Hard rules (FAIL): C1 the row parses; E1 no cited record was reported after as_of; E2 every cited ID belongs to the case (its scopes, its campaign and brief, the campaign's ads, their deliveries and reports, or a delivery the question names); D1 allocations + unallocated = budget; D2 only eligible scopes of the case and client ads; D3 scope caps; D4 the ad limit in force (reported and effective by as_of, latest effective wins; $0 or 0 capacity blocks); D5 every funded ad has a settled primary and a settled secondary within the limit (integer compare, operator honored), or a question worst case that meets it (D4).
+- Soft checks (WARN): E3 the trace shows the brief, scopes, performance, limits and compute_plan tools; R1 confirmed metric values and meets_limit recomputed from the raw rows; R2 a proposed test's decision rule names the limit, and priced tests carry cost, available and fits fields with available = unallocated; D6 unallocated money comes with what would change the plan; V1 the verifier accepted the first draft.
+- Why: the fallback row is the code's plan, which already passes every hard rule (all 500 code-only rows: 0 FAIL); calling it a fail would mix "the plan is wrong" with "the model's text was rejected".
+- Where it lives: `evaluate.review_case()` (the function to trace), with its own read-only SQL (`evaluate.Raw`), never data.py, metrics.py or allocate.py. Entry point `code/evaluation/main.py` writes `evaluation/evaluation.md` and `evaluation/usage_report.md`. Tests: `code/tests/test_review.py` (20), one per hard rule on a code row broken on purpose (case_50 ad-limit_10 $48; ad-limit_11 cited; case_38 scope_330; case_37 scope_656 cap; case_62 ad-limit_138; case_58 ad_184 pending; case_76 ad_21 under `>= 88`; case_642 projected vs pending). Mutation checks, each fails a test: ignoring effective_on, treating reports after as_of as visible, ignoring the `>=` operator, not checking a pending primary, not checking scope caps, not allowing the case's own campaign.
+- Example (S11): the first evaluator run on the full output gave 9 FAILs, all E2 on the case's own campaign ID (the brief, e.g. case_85 citing campaign_21). That was an evaluator bug, fixed (the case's campaign is visible) with a test; no output row changed. After the fix: 0 FAIL.
+
+## D16. When a required wording removes an ad (S11 fix)
+
+Decided in session S11, 2026-12-13, by me (my words: "apply it only when the question makes that wording a condition for funding the current rollout, and only to the ads and scopes it names. A wording requirement for a future test must not remove any ad from today's plan.").
+
+- `required_wording` facts now carry `applies_to`: "rollout" or "test" (the tool refuses a fact without it). Only a rollout fact with value false removes an ad, and only that ad in that fact's scope (every scope if it names none). A true fact no longer removes the ads without one (the S08 "only true ads fundable" rule is gone).
+- Code guard: a rollout fact whose quote sits in a question sentence that asks for a test (D13 words) is refused (case_50 "IKEA wants a New York City test that surfaces ...").
+- A newer check of the same ad, scope and use replaces the earlier one (case_303 and case_536 recorded an ad false, then true).
+- The same session's turn fixed two more gaps found while checking: unit_value sent as text ("22") is read as a number, and a missing question value is said in the rationale (`missing_value_sentence`, verifier T4); a secondary_bound must write its failure count and base in the quote (16 full-run cases had one built from a sentence with no counts).
+- Checked on Haiku: case_50 leaves $51, case_326 ad_61, case_599 ad_58, case_36 ad_09 $125, case_158 ad_123, case_569 ad_51, case_642/643 as traced; dev 28/28 in three runs. Holdout not run.
+
+## D17. Runtime model: Claude Haiku 5.5 (replaces D5)
+
+Decided in session S11 (b8-evaluator), 2026-12-13, by me.
+
+**My decision:** the runtime model is `anthropic/claude-haiku-5.5` on OpenRouter. The model ID comes from `OPENROUTER_MODEL` and the key from `OPENROUTER_API_KEY`, both in the git-ignored `.env`. `code/.env.example` now names the Haiku ID.
+
+**My reason:** cost, with about the same dev score, because code computes every number (D14). The model records question facts with quotes and writes the text. Code does the metrics, the limits and the money split, and the verifier checks the text.
+
+- Dev score, 28 cases: Sonnet 5.5 got 28/28 and 27/28 decision exact. Haiku 5.5 got 27/28 in the gate run (`s11-haiku-samples37`) and 28/28 in three runs after the D16 fixes. Metric fields 212/212 on both models.
+- Cost: Sonnet about $0.053 to $0.073 per case. Haiku $0.0034 per case on the full run `s11-haiku-full-500` (500 cases, $1.7214).
+- Prices (USD per million tokens): input $0.10, output $0.50, cache reads $0.01, cache writes $0.125 (`llm.PRICES`; ours equals OpenRouter's cost on every call).
+- The run command names the model (`OPENROUTER_MODEL=anthropic/claude-haiku-5.5 .venv/bin/python code/main.py --agent ...`), because `llm.load_env()` does not override a variable already set in the shell. That is how this session first ran on Sonnet. The ledger records all 2,356 calls of `s11-haiku-full-500` as `anthropic/claude-haiku-5.5`.

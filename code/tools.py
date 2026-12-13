@@ -17,6 +17,7 @@ from typing import Dict, List, Optional
 
 import allocate
 import comparisons
+import evidence
 import metrics
 from data import Dataset, latest_report
 
@@ -58,6 +59,37 @@ def _snapshot(rows, value_field):
                                                         else "final")
 
 
+_NUMBER_TEXT = re.compile(r"^\s*\$?\s*(-?\d+(?:\.\d+)?)\s*$")
+
+
+def as_number(value):
+    """A JSON number, or a string that is only a number ("22", "22.0", "$22"), as a
+    number; anything else unchanged. S11: Haiku sent "22" for 12 turns (case_36,
+    case_158, case_569); the quote check still decides whether the fact is accepted."""
+    if isinstance(value, str):
+        m = _NUMBER_TEXT.match(value)
+        if m:
+            x = float(m.group(1))
+            return int(x) if x.is_integer() else x
+    return value
+
+
+def wording_sentence_is_a_test(quote, question):
+    # type: (str, str) -> bool
+    """True when the question sentence(s) holding the quote ask for a test (D13 words),
+    so a wording there belongs to the test, not to today's rollout (case_50)."""
+    q, text = _norm(quote), _norm(question)
+    start = text.find(q)
+    if not q or start < 0:
+        return False
+    for sent in re.split(r"(?<=[.?!])\s+", text):
+        pos = text.find(sent)
+        if pos <= start + len(q) and start <= pos + len(sent):
+            if comparisons.asks_for_test(sent):
+                return True
+    return False
+
+
 def check_unit_value(value, quote, ad_id=None):
     # type: (object, str, Optional[str]) -> Optional[str]
     """None if a unit_value fact is backed by its quote; else the error (T1, S10).
@@ -68,7 +100,8 @@ def check_unit_value(value, quote, ad_id=None):
     name that ad, so "$25 for ad_11" cannot set ad_09's value (case_36).
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return "unit_value value must be a number"
+        return ("unit_value value must be a JSON number such as 22 (not text); got %r"
+                % (value,))
     if not comparisons._mentions_number(quote, abs(value)):
         return "unit_value %s is not written in the quote" % value
     if value < 0 and not re.search(r"[-−]\s*\$?\s*\d|\bnegative\b", quote, re.I):
@@ -341,11 +374,25 @@ class Tools(object):
 
     # ---- question facts and the plan ---------------------------------------
     def record_question_fact(self, kind, value, quote, ad_id=None, scope_id=None,
-                             effective_on=None):
+                             effective_on=None, applies_to=None):
         """Store one fact from the question. Accepted only if `quote` appears
         verbatim in the question or in an in-force limit's reason (plan.md §3)."""
         if kind not in FACT_KINDS:
             return {"accepted": False, "error": "kind must be one of %s" % ", ".join(FACT_KINDS)}
+        if kind in ("unit_value", "min_outcomes"):
+            value = as_number(value)
+        if kind == "required_wording":
+            if applies_to not in ("rollout", "test"):
+                return {"accepted": False, "error": "required_wording needs applies_to: 'rollout' "
+                        "when the question makes the wording a condition for funding today's "
+                        "booking, 'test' when it is for a future test or creative idea"}
+            if not ad_id or not isinstance(value, bool):
+                return {"accepted": False, "error": "required_wording needs ad_id and value "
+                        "true or false"}
+            if applies_to == "rollout" and wording_sentence_is_a_test(quote, self.req["question"]):
+                return {"accepted": False, "error": "this wording is part of the question's test "
+                        "request, so it cannot remove an ad from today's rollout; record it with "
+                        "applies_to 'test'"}
         if kind == "secondary_bound":
             ok = (isinstance(value, dict) and set(value) == set(BOUND_KEYS)
                   and all(isinstance(value[k], int) and not isinstance(value[k], bool)
@@ -356,6 +403,16 @@ class Tools(object):
                 return {"accepted": False, "error": "secondary_bound value must be {%s} as "
                         "non-negative integers, failures + unresolved <= denominator"
                         % ", ".join(BOUND_KEYS)}
+            # S11: the counts must come from the quote (case_01 recorded {0, 0, 28} from a
+            # sentence with no number). The failures and the base, or the reviewed count
+            # (base - unresolved), must be written there: case_642 "0 misroutes among the
+            # 98 adjudicated checkouts" for {0, 2, 100}.
+            base = (value["denominator"], value["denominator"] - value["unresolved"])
+            if not (comparisons._mentions_number(quote, value["failures"])
+                    and any(comparisons._mentions_number(quote, n) for n in base)):
+                return {"accepted": False, "error": "secondary_bound: the quote must write the "
+                        "failure count and the base (or the reviewed count); quote the sentence "
+                        "that gives them"}
         if kind in TEST_FACTS:
             err = comparisons.check_test_fact(kind, value, _norm(quote))
             if err:
@@ -385,6 +442,13 @@ class Tools(object):
                                                 % (effective_on, self.as_of)}
         fact = {"kind": kind, "value": value, "quote": quote, "found_in": found,
                 "ad_id": ad_id, "scope_id": scope_id, "effective_on": effective_on}
+        if kind == "required_wording":
+            fact["applies_to"] = applies_to
+            # S11: a newer check of the same ad, scope and use replaces the earlier one, so
+            # the model can correct itself (case_303 recorded ad_33 false, then true).
+            same = (ad_id, scope_id, applies_to)
+            self.facts = [f for f in self.facts if f["kind"] != "required_wording"
+                          or (f["ad_id"], f["scope_id"], f.get("applies_to")) != same]
         self.facts.append(fact)
         return {"accepted": True, "fact": fact}
 
@@ -400,7 +464,7 @@ class Tools(object):
         cmp_ = comparisons.comparisons(self.req, self.facts, self.get_ab_tests(), perf, rows,
                                        plan, scopes, limits)
         proposed = cmp_["proposed"]
-        return {"allocations": plan["allocations"],
+        out = {"allocations": plan["allocations"],
                 "unallocated_budget_usd": plan["unallocated_budget_usd"],
                 "booking_steps": plan["steps"], "ranking": plan["ranking"],
                 "not_funded": plan["dropped"],
@@ -416,6 +480,11 @@ class Tools(object):
                     "proposed_refs": proposed["refs"] if proposed else []},
                 "rationale_sentence": cmp_["rationale_sentence"],
                 "question_facts": self.facts}
+        out["missing_value_sentence"] = missing_value_sentence(self.req, rows, self.facts)
+        # S11: refs for the records the code used; merged after the model's (agent.build_row)
+        out["evidence_refs"] = evidence.code_refs(self.req, out, perf, self.get_scopes()["scopes"],
+                                                  limits)
+        return out
 
     # ---- dispatch for the model loop ----------------------------------------
     def call(self, name, args=None):
@@ -431,6 +500,27 @@ class Tools(object):
             return fn(**args)
         except TypeError as exc:
             return {"error": "bad arguments for %s: %s" % (name, exc)}
+
+
+def missing_value_sentence(request, rows, facts):
+    # type: (Dict, List[Dict], List[Dict]) -> Optional[str]
+    """S11: a net_value case whose per-unit value lives only in the question (no
+    outcome_value_usd, no incentive) and has no accepted unit_value fact for some ad.
+    The rationale must say so (verifier T4; code fallback rationale)."""
+    if (request.get("objective") != "net_value" or request.get("outcome_value_usd") is not None
+            or request.get("incentive_cost_usd") is not None):
+        return None
+    have = {f.get("ad_id") for f in facts if f.get("kind") == "unit_value"}
+    if None in have:
+        return None
+    ads = sorted({r["row"]["ad_variant_id"] for r in rows} - have,
+                 key=lambda a: int(a.split("_")[1]))
+    if not ads:
+        return None
+    return ("The per-unit value the question gives for %s was not applied, so %s net value "
+            "cannot be computed and %s not funded." % (
+                ", ".join(ads), "its" if len(ads) == 1 else "their",
+                "it is" if len(ads) == 1 else "they are"))
 
 
 # ---- video frames (D2) ------------------------------------------------------
@@ -537,11 +627,15 @@ TOOL_SCHEMAS = [
           "question ask for a test, experiment or follow-up?); test_price {per_arm_usd, "
           "arms, one_time_usd}; test_date {start_on, sample_per_arm, per_day_per_arm, "
           "review_days, available_per_arm}; test_deadline 'YYYY-MM-DD' (the date the "
-          "result is needed). Every number must be written in the quote.",
+          "result is needed). Every number must be written in the quote and sent as a JSON "
+          "number (22, not \"22\"). required_wording needs ad_id, value true/false and "
+          "applies_to: 'rollout' only when the question makes the wording a condition for "
+          "funding today's booking, 'test' when it is for a future test or idea.",
           {"kind": {"type": "string", "enum": list(FACT_KINDS)},
            "value": {"type": ["number", "string", "boolean", "object"]},
            "quote": {"type": "string"}, "ad_id": {"type": "string"},
-           "scope_id": {"type": "string"}, "effective_on": {"type": "string"}},
+           "scope_id": {"type": "string"}, "effective_on": {"type": "string"},
+           "applies_to": {"type": "string", "enum": ["rollout", "test"]}},
           ["kind", "value", "quote"]),
     _tool("compute_plan", "The code's allocation, metrics and test fields from the records "
           "and the accepted question facts. Copy its numbers into the draft."),

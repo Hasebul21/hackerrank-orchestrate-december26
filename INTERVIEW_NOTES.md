@@ -422,7 +422,7 @@ Words:
 
 ### 1. What B7 does
 
-The **runtime model** (the AI that runs inside our program, Claude Sonnet 5.5 on OpenRouter) uses our **tools** to read the brief, the reports and the ads, writes down the rules it finds in the question as **question facts** with an exact quote, and writes the text of the plan; the **verifier** then checks that every record ID, number, timestamp and quoted line in that text really comes from the data, and if the text still fails after **one retry**, we throw the model's text away and write the plan from code alone (the **fallback**).
+The **runtime model** (the AI that runs inside our program, Claude Haiku 5.5 on OpenRouter) uses our **tools** to read the brief, the reports and the ads, writes down the rules it finds in the question as **question facts** with an exact quote, and writes the text of the plan; the **verifier** then checks that every record ID, number, timestamp and quoted line in that text really comes from the data, and if the text still fails after **one retry**, we throw the model's text away and write the plan from code alone (the **fallback**).
 
 Words:
 - **runtime model**: not me and not the coding assistant, but the model our program calls while it plans each case.
@@ -479,3 +479,96 @@ Words:
 - **Other rejections on the same case:** adding `secondary-report_05` as evidence gives **R1**, because it is reported 2026-06-08, after as_of 2026-06-05. Removing the "would change the plan" sentence gives **T2** ("$15 unallocated").
 - **How it is tested:** `code/tests/test_verify.py` (14 tests). In S10 Claude made a copy of the code where R2 never fires, and 2 tests failed.
 - **Try it yourself:** from the repo root, run `.venv/bin/python -m unittest discover -s code/tests -t code -p "test_verify.py" -v`, or read DECISIONS.md D14.
+
+## Why Haiku 5.5 is the runtime model
+
+*Drafted by Claude for me to study (2026-12-13). The wording is not mine. The decision to switch is mine. It replaces Sonnet 5.5 (D5), so the Sonnet mentions in the notes above are older.*
+
+### My answer in short
+
+I started with Claude Sonnet 5.5. For 500 cases it would have cost about $33 to $36. I switched to Claude Haiku 5.5, which costs about $2 for 500 cases, accepts text and images, and scored about the same on the dev cases. A small model is enough here because **code, not the model, calculates every number and decides the money**.
+
+### What I measured (28 dev cases)
+
+| Measure | Sonnet 5.5 (two runs) | Haiku 5.5 (one run) |
+|---|---|---|
+| Money split exactly right (headline) | 28/28 and 27/28 | 27/28 |
+| Metric values and pass or fail | 212/212 and 212/212 | 212/212 |
+| A/B comparisons | 5/6 and 6/6 | 6/6 |
+| Evidence IDs found | 97.6% and 97.4% | 98.1% |
+| Average cost per case | about $0.073 | about $0.0035 |
+| Cost for 500 cases at that average | about $36 | about $1.75 |
+| Price per million tokens (input / output) | $2.00 / $10.00 | $0.10 / $0.50 |
+
+A **token** is a small piece of text that the provider counts and charges for.
+
+### Why a cheaper model is enough
+
+1. **The hard part is in code.** Code applies the as_of date, the eligible markets, the limits, the pending rule and the money split.
+2. **The model's job is narrow.** It reads the question and the ads, copies question facts with exact quotes, and writes the words.
+3. **A checker sits behind it.** `code/verify.py` rejects record IDs or numbers that do not come from the data. After one retry, code writes the row itself (the **fallback**).
+4. **The saving is large.** Haiku is about 20 times cheaper per case, so I can fix a bug and run all 500 again without worrying about cost.
+
+### Honest limits (say these if asked)
+
+- Sonnet's best run got 28/28 and Haiku got 27/28. One case is about the same size as the difference between Sonnet's own two runs.
+- These are dev cases, which I used while building. They do not prove the result on new cases.
+- The score checks numbers and IDs. It does not measure how good the writing is, or whether an image was described correctly.
+- When this was written, the full Haiku run was not finished: 5 of 260 saved cases had used the fallback. Sonnet's partial run had 2 of 78.
+
+### Follow-up questions I may get
+
+- **"Why not the best model?"** Extra strength would not change the numbers, because code produces them, and it costs about 20 times more.
+- **"How do you know Haiku did not break anything?"** I ran the same scorer on the same 28 dev cases for both models.
+- **"What would make you go back to Sonnet?"** More fallbacks, a lower score on the money split, or wrong descriptions of images when I check them by hand.
+
+## B8 evaluator
+
+*Drafted by Claude for me to study (session S11, 2026-12-13). These are not my own answers. I still need to say them in my own words.*
+
+### 1. What B8 does
+
+The full run plans all 500 requests at the same time on 8 **workers** and saves each finished case at once to `.cache/runs/<run id>/<case id>.json`, so that a rerun with the same **run ID** skips saved cases and only plans the rest. The **evaluator** then writes `evaluation.md`, with one **verdict** per case and the reason for it, and `usage_report.md`, with the calls, **tokens** and cost read from the **ledger**. The real totals of run `s11-haiku-full-500`, which wrote today's `output.csv`, are 500 cases, $1.7214 and 8 **fallbacks**.
+
+Words:
+- **worker**: one of several jobs that plan cases at the same time, so 500 cases take about 23 minutes instead of hours.
+- **run ID**: the name I give a run, for example `s11-haiku-full-500`. Saved cases are filed under it.
+- **evaluator**: our own checker (`code/evaluation/main.py`). It reads every row of `output.csv` again and checks it against the raw data.
+- **verdict**: PASS (all good), WARN (a soft problem, for example the model needed a second try) or FAIL (a hard rule is broken, for example too much money for an ad). Decision D15.
+- **token**: a small piece of text that the provider counts and charges for.
+- **ledger**: the file `.cache/ledger.jsonl`, one line per model call, with its tokens and cost.
+- **fallback**: when the model's text fails the checks twice, code writes the row by itself.
+
+Other numbers from that run: 2,356 calls and 417 PASS, 83 WARN, 0 FAIL. These totals are from the run before the D16 fixes; the planned rerun will replace them.
+
+### 2. One trap: a run that stops partway must not pay again for finished cases
+
+**What would go wrong without the defence:** if the program crashes at case 300 of 500, a plain rerun would plan all 500 again. I would pay twice for 300 cases. The model would also write slightly different text the second time, so the finished cases would change for no reason.
+
+**The defence:** every finished case is written to its own file as soon as it is done. A rerun with the same run ID loads those files and only sends the missing cases to the model.
+
+**Real example (dev case case_01, run `s11-fix3-dev28`):**
+- The saved file is `.cache/runs/s11-fix3-dev28/case_01.json` (7,881 bytes). It holds the finished row and a summary with every model call, for example generation `gen-1797130762-UlOaDXvhSm2NP50a6Xs5` on `anthropic/claude-haiku-5.5`.
+- I ran case_01 again with the same run ID. The program printed `1 case(s), 1 already saved, 0 to run` and wrote the row in 0 seconds.
+- The ledger had 4,202 lines before and 4,202 lines after: no new model call, so no new cost.
+- The same thing at full size: the README command with run ID `s11-haiku-full-500` printed `500 already saved, 0 to run`, made no model calls, and wrote a file with the same bytes as `output.csv`.
+
+**What I can say:** "A new run ID runs every case afresh. The same run ID resumes. The ledger shows that a resume costs nothing."
+
+### 3. One function to trace: `review_case()`
+
+**Where:** `code/evaluate.py`, line 391, `review_case(raw, request, row, trace)`.
+
+**What it does:** it takes one row of `output.csv` and checks it against the raw data. `raw` is the evaluator's own read-only access to the 8 database files; it never uses the planner's code, so a bug in the planner cannot hide itself. It runs a list of checks, each marked as a hard rule (FAIL if broken) or a soft one (WARN if broken), and returns the verdict, the reason, the record IDs it checked and each check's result.
+
+**The tricky input (case_50, a dry run with no model calls, on a copy of the code-only row):**
+- case_50 has as_of 2026-01-27. **as_of** is the cutoff date: the planner may only use records reported on or before it.
+- ad_01 in scope_287 has three spending limits: ad-limit_09 $91 (from 2026-01-22), ad-limit_10 $47 (from 2026-01-26) and ad-limit_11 $42 (reported 2026-01-28, one day after as_of). The limit that counts is ad-limit_10, $47: it is the newest one known by as_of.
+- The code row gives ad_01 $47, ad_05 $68 and leaves $51 unallocated. On the copy I moved $1 from unallocated to ad_01, so ad_01 gets $48. The budget still adds up, so a simple sum check would not notice.
+
+**The result I actually got:**
+- Unchanged row: **WARN**, "hard rules hold; D6: $51 unallocated". All hard rules pass. The only warning is that the code-only text does not say what would change the plan.
+- ad_01 at $48: **FAIL**, "ad_01 in scope_287 gets $48 over ad-limit_10 $47" (check D4).
+- A second copy that only cites ad-limit_11 as evidence: **FAIL**, "cites ad-limit_11, reported after as_of 2026-01-27" (check E1).
+
+**Why this is a good example:** it shows the date rule twice. The evaluator uses the $47 limit, not the later $42 one, and it refuses evidence from after the cutoff, even though that record exists in the data.

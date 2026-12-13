@@ -107,6 +107,42 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(trace["question_facts"][0]["kind"], "test_requested")
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "case_01.json")))
 
+    def test_code_evidence_refs_added_after_the_models(self):
+        out = self.run_case("case_01", [[call("submit_draft", GOOD_01)]])
+        refs = out["row"]["evidence_refs_json"]
+        ids = [r["source_id"] for r in refs]
+        self.assertEqual(refs[0]["detail"], "Seattle text uninstalls pending until Jun 8")  # model's
+        self.assertEqual(len(ids), len(set(ids)))
+        for rid in ("case_01", "scope_29", "scope_110", "outcome-report_06", "secondary-report_03",
+                    "ad-limit_01", "delivery_03", "ab-test_01"):
+            self.assertIn(rid, ids)
+        self.assertNotIn("delivery_01", ids)  # ad_13 in Boston is not funded
+
+    def test_code_refs_pass_the_verifier_and_stay_out_of_the_tool_result(self):
+        seen = []
+        tools = Tools(self.ds, self.req["case_01"])
+        plan = tools.compute_plan()
+        draft = dict(GOOD_01, evidence_refs=plan["evidence_refs"])
+        self.assertEqual(agent.verify.verify_draft(draft, plan, tools), [])
+        self.run_case("case_01", [[call("compute_plan", {})], [call("submit_draft", GOOD_01)]],
+                      seen)
+        tool_msg = [m for m in seen[1] if m["role"] == "tool"][0]
+        text = tool_msg["content"][0]["text"] if isinstance(tool_msg["content"], list) \
+            else tool_msg["content"]
+        self.assertNotIn("evidence_refs", json.loads(text))
+
+    def test_cache_breakpoints_on_system_and_last_message_only(self):
+        seen = []
+        self.run_case("case_01", [[call("get_scopes", {})], [call("submit_draft", GOOD_01)]], seen)
+        msgs = seen[1]
+        marked = [i for i, m in enumerate(msgs) if isinstance(m.get("content"), list)
+                  and any("cache_control" in p for p in m["content"])]
+        self.assertEqual(marked, [0, len(msgs) - 1])
+        self.assertEqual(msgs[0]["content"][0]["text"], agent.system_prompt())
+        # the trace keeps plain strings
+        out = self.run_case("case_01", [[call("submit_draft", GOOD_01)]])
+        self.assertIsInstance(out["trace"]["messages"][0]["content"], str)
+
     def test_one_retry_then_accepted(self):
         bad = dict(GOOD_01, rationale="Use Boston text and the Seattle video.")  # T2
         out = self.run_case("case_01", [[call("submit_draft", bad)],

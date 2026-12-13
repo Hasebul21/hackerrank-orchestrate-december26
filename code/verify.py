@@ -150,7 +150,8 @@ def allowed_numbers(tools, plan):
     percents, differences and sums; plus the same across the plan's headline
     numbers (metric values, spends, outcomes, allocations, caps, limits)."""
     sources = [dict(tools.req), tools.get_brief(), tools.get_scopes(), tools.get_performance(),
-               tools.get_limits(), tools.get_ab_tests(), plan]
+               tools.get_limits(), tools.get_ab_tests(),
+               {k: v for k, v in plan.items() if k != "evidence_refs"}]  # code text, not a source
     sources += [tools.get_creative(a) for a in tools._ads]
     flat = []  # type: List[float]
     _leaves(sources, flat)
@@ -360,6 +361,9 @@ def verify_draft(draft, plan, tools):
     sentence = plan.get("rationale_sentence")
     if sentence and _norm(sentence) not in _norm(rationale):
         errors.append("T1 rationale must include this sentence word for word: %s" % sentence)
+    missing = plan.get("missing_value_sentence")  # S11: a question-given value not applied
+    if missing and _norm(missing) not in _norm(rationale):
+        errors.append("T4 rationale must include this sentence word for word: %s" % missing)
     pending = any(r["primary"]["status"] == "pending" or r["secondary"]["status"] == "pending"
                   for r in plan["decision_metrics"])
     if (plan["unallocated_budget_usd"] or pending) and not _CHANGE.search(rationale):

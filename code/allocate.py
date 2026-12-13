@@ -60,23 +60,23 @@ def question_filter(ad_id, scope_id, outcomes, facts):
     """Reason this ad is removed by a question fact, or None if it may be funded.
 
     min_outcomes: value = the minimum count (case_43 "at least 9").
-    required_wording: one fact per ad the model checked, value true (the ad's
-    copy has the required wording) or false. When any ad is marked true, only
-    ads marked true may be funded (case_599: ad_58 true -> ad_61 removed).
+    required_wording (S11, the user's rule): only a fact with applies_to "rollout"
+    (the question makes the wording a condition for funding today's booking) and
+    value false removes an ad, and only that ad in that fact's scope (every scope
+    when the fact names none). A fact for a future test (applies_to "test") or a
+    true fact never removes anything. case_599: ad_61 false for the rollout -> removed;
+    case_50: the wording is for the New York test -> no ad removed.
     """
     for f in facts or []:
         if f.get("kind") == "min_outcomes" and _applies(f, ad_id, scope_id):
             need = int(f["value"])
             if outcomes is None or outcomes < need:
                 return "fewer than %d qualifying outcomes (question: %s)" % (need, f["quote"])
-    wording = [f for f in facts or [] if f.get("kind") == "required_wording"]
-    if wording:
-        mine = [f for f in wording if f.get("ad_id") == ad_id and _applies(f, ad_id, scope_id)]
-        if any(f.get("value") is False for f in mine):
-            return "copy lacks the required wording (question: %s)" % mine[0]["quote"]
-        if any(f.get("value") is True for f in wording) and not any(
-                f.get("value") is True for f in mine):
-            return "not one of the ads with the required wording"
+    for f in facts or []:
+        if (f.get("kind") == "required_wording" and f.get("applies_to") == "rollout"
+                and f.get("value") is False and f.get("ad_id") == ad_id
+                and f.get("scope_id") in (None, scope_id)):
+            return "copy lacks the wording the rollout requires (question: %s)" % f["quote"]
     return None
 
 

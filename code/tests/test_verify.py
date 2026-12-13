@@ -84,6 +84,18 @@ class VerifyTest(unittest.TestCase):
         d["rationale"] += " " + plan["rationale_sentence"]
         self.assertEqual(verify.verify_draft(d, plan, tools), [])
 
+    def test_t4_missing_value_sentence_required(self):  # S11
+        tools = Tools(self.ds, self.req["case_01"])
+        plan = tools.compute_plan()
+        ad = plan["decision_metrics"][0]["ad_variant_id"]
+        plan["missing_value_sentence"] = ("The per-unit value the question gives for %s was "
+                                          "not applied, so its net value cannot be computed and "
+                                          "it is not funded." % ad)
+        d = self.case_01()
+        self.assertEqual(rules(verify.verify_draft(d, plan, tools)), ["T4"])
+        d["rationale"] += " " + plan["missing_value_sentence"]
+        self.assertEqual(verify.verify_draft(d, plan, tools), [])
+
     def test_t3_long_rationale(self):
         d = self.case_01()
         d["rationale"] += " Keep it." * 8

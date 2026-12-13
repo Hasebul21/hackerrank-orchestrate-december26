@@ -17,6 +17,7 @@ import datetime
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -26,9 +27,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, ".."))
 DEFAULT_LEDGER = os.path.join(REPO_ROOT, ".cache", "ledger.jsonl")
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
-# D5: $2 per million input tokens, $10 per million output tokens.
-PRICE_IN_PER_M = 2.0
-PRICE_OUT_PER_M = 10.0
+# USD per million tokens: (input, output, cache read, 5-minute cache write).
+# D5: Sonnet 5.5 $2 / $10, cache reads 0.05x, writes 1.25x (S11).
+# S11, the user's switch for cost: Haiku 5.5 $0.10 / $0.50 (checked against OpenRouter's
+# cost on the first call); cache reads 0.1x and writes 1.25x of input.
+PRICES = {
+    "anthropic/claude-sonnet-5.5": (2.0, 10.0, 0.10, 2.50),
+    "anthropic/claude-haiku-5.5": (0.10, 0.50, 0.01, 0.125),
+}
+DEFAULT_MODEL_PRICES = PRICES["anthropic/claude-sonnet-5.5"]
 TIMEOUT_S = 120
 
 
@@ -54,17 +61,29 @@ def load_env(path=os.path.join(REPO_ROOT, ".env")):
                 os.environ[key] = value
 
 
-def cost_usd(prompt_tokens, completion_tokens):
-    # type: (int, int) -> float
-    return round(prompt_tokens * PRICE_IN_PER_M / 1e6 + completion_tokens * PRICE_OUT_PER_M / 1e6, 8)
+def cost_usd(prompt_tokens, completion_tokens, cached_tokens=0, cache_write_tokens=0, model=None):
+    # type: (int, int, int, int, Optional[str]) -> Optional[float]
+    """prompt_tokens counts every input token, cached and written ones included.
+    None for a model with no price row (the ledger then keeps OpenRouter's cost only)."""
+    if model is not None and model not in PRICES:
+        return None
+    p_in, p_out, p_read, p_write = PRICES.get(model, DEFAULT_MODEL_PRICES)
+    fresh = max(prompt_tokens - cached_tokens - cache_write_tokens, 0)
+    return round(fresh * p_in / 1e6 + cached_tokens * p_read / 1e6
+                 + cache_write_tokens * p_write / 1e6 + completion_tokens * p_out / 1e6, 8)
+
+
+_LEDGER_LOCK = threading.Lock()  # B8: one line at a time from parallel workers
 
 
 def _append(ledger_path, entry):
     folder = os.path.dirname(ledger_path)
     if folder and not os.path.isdir(folder):
         os.makedirs(folder)
-    with open(ledger_path, "a", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(entry, separators=(",", ":"), ensure_ascii=False) + "\n")
+    line = json.dumps(entry, separators=(",", ":"), ensure_ascii=False) + "\n"
+    with _LEDGER_LOCK:
+        with open(ledger_path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(line)
 
 
 def chat(messages, purpose, case_id=None, max_tokens=1024, ledger_path=DEFAULT_LEDGER,
@@ -112,15 +131,21 @@ def chat(messages, purpose, case_id=None, max_tokens=1024, ledger_path=DEFAULT_L
     usage = payload.get("usage") or {}
     prompt_tokens = int(usage.get("prompt_tokens") or 0)
     completion_tokens = int(usage.get("completion_tokens") or 0)
+    details = usage.get("prompt_tokens_details") or {}
+    cached = int(details.get("cached_tokens") or 0)
+    written = int(details.get("cache_write_tokens") or 0)
     entry.update({
         "ok": True,
         "generation_id": payload.get("id"),
         "model": payload.get("model"),
         "latency_ms": int((time.time() - started) * 1000),
         "prompt_tokens": prompt_tokens,
+        "cached_tokens": cached,
+        "cache_write_tokens": written,
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens,
-        "cost_usd": cost_usd(prompt_tokens, completion_tokens),
+        "cost_usd": cost_usd(prompt_tokens, completion_tokens, cached, written,
+                             payload.get("model") or model),
         "openrouter_cost_usd": usage.get("cost"),
     })
     _append(ledger_path, entry)

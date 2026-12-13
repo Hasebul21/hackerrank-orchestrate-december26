@@ -21,6 +21,7 @@ import time
 import urllib.error
 from typing import Callable, Dict, List, Optional
 
+import evidence
 import llm
 import verify
 from tools import TOOL_SCHEMAS, Tools, _tool, image_part
@@ -87,6 +88,8 @@ def code_rationale(plan):
     text = ("Booked " + "; ".join(parts) + "." if parts else "No ad passes, so nothing is booked.")
     if plan["unallocated_budget_usd"]:
         text += " $%s stays unallocated: no other passing ad has room." % plan["unallocated_budget_usd"]
+    if plan.get("missing_value_sentence"):  # S11: say the question-given value was not applied
+        text += " " + plan["missing_value_sentence"]
     if plan.get("rationale_sentence"):  # D13: what to test when the question did not ask
         text += " " + plan["rationale_sentence"]
     return text
@@ -101,7 +104,7 @@ def code_row(request, plan, rationale=None):
         "decision_metrics_json": plan["decision_metrics"],
         "creative_recommendations_json": [],
         "comparisons_json": plan["comparisons"],
-        "evidence_refs_json": [],
+        "evidence_refs_json": list(plan.get("evidence_refs", [])),
         "rationale": rationale if rationale is not None else code_rationale(plan),
     }
 
@@ -135,14 +138,38 @@ def build_row(request, plan, draft):
         {k: c[k] for k in CREATIVE_KEYS if k in c and (c[k] is not None or k == "ad_variant_id")}
         for c in draft["creative_recommendations"]]
     row["comparisons_json"] = merge_comparisons(plan["comparisons"], draft["comparisons"])
-    row["evidence_refs_json"] = [{"source_id": e["source_id"], "detail": e["detail"]}
-                                 for e in draft["evidence_refs"]]
+    row["evidence_refs_json"] = evidence.merge(
+        [{"source_id": e["source_id"], "detail": e["detail"]} for e in draft["evidence_refs"]],
+        plan.get("evidence_refs", []))
     return row
 
 
 # ---- model calls -----------------------------------------------------------------
 
+CACHE = {"type": "ephemeral"}  # 5-minute TTL; calls of one case start seconds apart
+
+
+def cache_marked(messages):
+    # type: (List[Dict]) -> List[Dict]
+    """A copy of `messages` with two prompt-cache breakpoints (S11): the end of the
+    static system prompt (tools + system, the same for every case) and the last
+    message (the growing conversation, so the next turn reads it back). The
+    stored messages and the trace stay unmarked."""
+    out = [dict(m) for m in messages]
+    for i in sorted({0, len(out) - 1}):
+        m = out[i]
+        content = m.get("content")
+        if isinstance(content, str) and content:
+            m["content"] = [{"type": "text", "text": content, "cache_control": CACHE}]
+        elif isinstance(content, list) and content:
+            parts = [dict(p) for p in content]
+            parts[-1]["cache_control"] = CACHE
+            m["content"] = parts
+    return out
+
+
 def _call_model(chat_fn, messages, case_id, purpose):
+    messages = cache_marked(messages)
     last = None
     for wait in (0,) + HTTP_RETRIES:
         if wait:
@@ -181,7 +208,9 @@ def run_case(ds, request, chat_fn=llm.chat, trace_dir=DEFAULT_TRACE_DIR, purpose
     image_files = {}  # data URL -> file path, so the trace stores paths, not bytes
     trace = {"case_id": request["case_id"], "model": os.environ.get("OPENROUTER_MODEL"),
              "turns": 0, "calls": [], "tool_calls": [], "verifier": [], "fallback": False,
-             "fallback_reason": None, "tokens": {"prompt": 0, "completion": 0}, "cost_usd": 0.0}
+             "fallback_reason": None,
+             "tokens": {"prompt": 0, "cached": 0, "cache_write": 0, "completion": 0},
+             "cost_usd": 0.0}
     started = time.time()
     row, submits, nudged = None, 0, False
 
@@ -194,10 +223,13 @@ def run_case(ds, request, chat_fn=llm.chat, trace_dir=DEFAULT_TRACE_DIR, purpose
             break
         led = result["ledger"]
         trace["calls"].append({k: led.get(k) for k in ("generation_id", "model", "latency_ms",
-                                                       "prompt_tokens", "completion_tokens",
+                                                       "prompt_tokens", "cached_tokens",
+                                                       "cache_write_tokens", "completion_tokens",
                                                        "cost_usd")})
         trace["tokens"]["prompt"] += led.get("prompt_tokens") or 0
         trace["tokens"]["completion"] += led.get("completion_tokens") or 0
+        trace["tokens"]["cached"] += led.get("cached_tokens") or 0
+        trace["tokens"]["cache_write"] += led.get("cache_write_tokens") or 0
         trace["cost_usd"] = round(trace["cost_usd"] + (led.get("cost_usd") or 0.0), 8)
         choice = (result["response"].get("choices") or [{}])[0]
         msg = choice.get("message") or {}
@@ -239,6 +271,9 @@ def run_case(ds, request, chat_fn=llm.chat, trace_dir=DEFAULT_TRACE_DIR, purpose
                                               "again. This is the last try."}
             else:
                 content = tools.call(name, args)
+                if name == "compute_plan" and isinstance(content, dict):
+                    # code merges its own refs after the draft (S11); not sent to the model
+                    content = {k: v for k, v in content.items() if k != "evidence_refs"}
                 if name == "get_creative" and isinstance(content, dict) and content.get("images"):
                     for im in content["images"][:MAX_IMAGES]:
                         part = image_part(im["file"])
@@ -322,7 +357,8 @@ def save_trace(trace, trace_dir):
 def ledger_summary(ledger_path, purpose):
     # type: (str, str) -> Dict
     """Calls, tokens and cost of one run (all ledger lines with this purpose)."""
-    s = {"calls": 0, "failed_calls": 0, "prompt_tokens": 0, "completion_tokens": 0,
+    s = {"calls": 0, "failed_calls": 0, "prompt_tokens": 0, "cached_tokens": 0,
+         "cache_write_tokens": 0, "completion_tokens": 0,
          "cost_usd": 0.0, "openrouter_cost_usd": 0.0, "cases": set(), "latency_ms": 0}
     if not os.path.isfile(ledger_path):
         return s
@@ -335,6 +371,8 @@ def ledger_summary(ledger_path, purpose):
             s["failed_calls"] += 0 if e.get("ok") else 1
             s["prompt_tokens"] += e.get("prompt_tokens") or 0
             s["completion_tokens"] += e.get("completion_tokens") or 0
+            s["cached_tokens"] += e.get("cached_tokens") or 0
+            s["cache_write_tokens"] += e.get("cache_write_tokens") or 0
             s["cost_usd"] += e.get("cost_usd") or 0.0
             s["openrouter_cost_usd"] += e.get("openrouter_cost_usd") or 0.0
             s["latency_ms"] += e.get("latency_ms") or 0

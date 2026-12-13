@@ -9,6 +9,7 @@ Usage (from the repo root):
     .venv/bin/python code/main.py --cases case_01  # one case (scored or sample)
     .venv/bin/python code/main.py --check          # date-filter checks only
     .venv/bin/python code/main.py --agent --cases case_01,case_03   # runtime model (B7)
+    .venv/bin/python code/main.py --agent --workers 8 --run-id full   # all scored, resumable (B8)
 """
 import argparse
 import os
@@ -86,29 +87,89 @@ def ds_latest_outcome(ds, request, delivery_id):
     return latest[(delivery_id, request["success_event"])]["count"] if latest else None
 
 
-def run_agent(ds, chosen, args):
-    """B7: one agent loop per case, in input order. Prints one line per case and
-    the run's ledger totals."""
+RUNS_DIR = os.path.normpath(os.path.join(HERE, "..", ".cache", "runs"))
+
+
+def _case_line(case_id, t):
+    return ("%s: %d call(s), %d+%d tokens (%d cached, %d written), $%.4f, %.0f s, verifier %s%s"
+            % (case_id, len(t["calls"]), t["tokens"]["prompt"], t["tokens"]["completion"],
+               t["tokens"].get("cached", 0), t["tokens"].get("cache_write", 0),
+               t["cost_usd"], t["seconds"],
+               "/".join("ok" if not v["errors"] else "%d err" % len(v["errors"])
+                        for v in t["verifier"]) or "none",
+               ", FALLBACK (%s)" % t["fallback_reason"] if t["fallback"] else ""))
+
+
+def run_agent(dataset_root, chosen, args):
+    """B7 agent loop per case; B8 runs it on a thread pool (--workers) and saves each
+    finished case at once to .cache/runs/<run_id>/<case_id>.json. A rerun with the same
+    --run-id skips saved cases, so a crashed run resumes. The CSV is written from the
+    saved cases in input order. Each case opens and closes its own read-only Dataset in
+    its worker thread (sqlite connections cannot cross threads)."""
+    import concurrent.futures
+    import json
     import time
     run_id = args.run_id or time.strftime("%Y%m%dT%H%M%S")
     purpose = "agent run " + run_id
-    rows, started = [], time.time()
-    for r in chosen:
-        out = agent.run_case(ds, r, trace_dir=args.traces, purpose=purpose)
+    run_dir = os.path.join(args.runs_dir, run_id)
+    os.makedirs(run_dir, exist_ok=True)
+    started = time.time()
+
+    def saved_path(case_id):
+        return os.path.join(run_dir, "%s.json" % case_id)
+
+    def one(request):
+        ds = Dataset(dataset_root)
+        try:
+            out = agent.run_case(ds, request, trace_dir=args.traces, purpose=purpose)
+        finally:
+            ds.close()
         t = out["trace"]
-        rows.append(out["row"])
-        print("%s: %d call(s), %d+%d tokens, $%.4f, %.0f s, verifier %s%s"
-              % (r["case_id"], len(t["calls"]), t["tokens"]["prompt"], t["tokens"]["completion"],
-                 t["cost_usd"], t["seconds"],
-                 "/".join("ok" if not v["errors"] else "%d err" % len(v["errors"])
-                          for v in t["verifier"]) or "none",
-                 ", FALLBACK (%s)" % t["fallback_reason"] if t["fallback"] else ""))
+        saved = {"case_id": request["case_id"], "row": out["row"],
+                 "summary": {k: t[k] for k in ("calls", "tokens", "cost_usd", "seconds",
+                                               "verifier", "fallback", "fallback_reason")}}
+        tmp = saved_path(request["case_id"]) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(saved, fh, ensure_ascii=False)
+        os.replace(tmp, saved_path(request["case_id"]))
+        return request["case_id"], t
+
+    todo = [r for r in chosen if not os.path.isfile(saved_path(r["case_id"]))]
+    llm.load_env()
+    print("run %s, model %s: %d case(s), %d already saved, %d to run on %d worker(s)"
+          % (run_id, os.environ.get("OPENROUTER_MODEL"), len(chosen), len(chosen) - len(todo),
+             len(todo), args.workers), flush=True)
+    done, failed = 0, []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        futures = {pool.submit(one, r): r["case_id"] for r in todo}
+        for fut in concurrent.futures.as_completed(futures):
+            try:
+                case_id, t = fut.result()
+            except agent.SecretInTrace:
+                raise
+            except Exception as exc:  # the case stays unsaved; a rerun retries it
+                failed.append(futures[fut])
+                print("%s: ERROR %s: %s" % (futures[fut], type(exc).__name__, exc), flush=True)
+                continue
+            done += 1
+            print("[%d/%d] %s" % (done, len(todo), _case_line(case_id, t)), flush=True)
+    missing = [r["case_id"] for r in chosen if not os.path.isfile(saved_path(r["case_id"]))]
+    if missing:
+        print("not written: %d case(s) unsaved (%s); rerun with --run-id %s to resume"
+              % (len(missing), ", ".join(missing[:5]), run_id), file=sys.stderr)
+        return 1
+    rows = []
+    for r in chosen:
+        with open(saved_path(r["case_id"]), encoding="utf-8") as fh:
+            rows.append(json.load(fh)["row"])
     writer.write_rows(args.out, rows)
     s = agent.ledger_summary(llm.DEFAULT_LEDGER, purpose)
     print("wrote %d row(s) to %s in %.0f s" % (len(rows), args.out, time.time() - started))
-    print("ledger (%s): %d calls (%d failed), %d input + %d output tokens, $%.4f (OpenRouter "
-          "reports $%.4f)" % (purpose, s["calls"], s["failed_calls"], s["prompt_tokens"],
-                              s["completion_tokens"], s["cost_usd"], s["openrouter_cost_usd"]))
+    print("ledger (%s): %d calls (%d failed), %d input (%d cached, %d written) + %d output "
+          "tokens, $%.4f (OpenRouter reports $%.4f)"
+          % (purpose, s["calls"], s["failed_calls"], s["prompt_tokens"], s["cached_tokens"],
+             s["cache_write_tokens"], s["completion_tokens"], s["cost_usd"],
+             s["openrouter_cost_usd"]))
     return 0
 
 
@@ -125,7 +186,12 @@ def main(argv=None):
     parser.add_argument("--traces", default=agent.DEFAULT_TRACE_DIR,
                         help="agent trace folder (default: %(default)s)")
     parser.add_argument("--run-id", default=None,
-                        help="tag for this run's ledger lines (default: a timestamp)")
+                        help="tag for this run's ledger lines and resume folder "
+                             "(default: a timestamp)")
+    parser.add_argument("--workers", type=int, default=8,
+                        help="parallel cases in an agent run (default: %(default)s)")
+    parser.add_argument("--runs-dir", default=RUNS_DIR,
+                        help="saved cases for resume (default: %(default)s)")
     args = parser.parse_args(argv)
 
     try:
@@ -153,7 +219,7 @@ def main(argv=None):
             writer.write_rows(args.out, rows)
             print("wrote %d row(s) to %s" % (len(rows), args.out))
             return 0
-        return run_agent(ds, chosen, args)
+        return run_agent(ds.root, chosen, args)
     finally:
         ds.close()
 

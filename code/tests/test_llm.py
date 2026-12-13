@@ -48,8 +48,30 @@ class LedgerTest(unittest.TestCase):
         self.assertAlmostEqual(llm.cost_usd(0, 1000000), 10.0)
         self.assertAlmostEqual(llm.cost_usd(12, 3), 0.000054)
 
+    def test_haiku_prices_match_openrouter(self):
+        # the first Haiku 5.5 call: 18 in + 4 out, OpenRouter charged $0.0000038
+        self.assertAlmostEqual(llm.cost_usd(18, 4, model="anthropic/claude-haiku-5.5"), 3.8e-06)
+        self.assertIsNone(llm.cost_usd(18, 4, model="someone/unknown"))
+
+    def test_cost_prices_cached_and_written_tokens(self):
+        # 1M input of which 600k read from cache and 100k written: 300k fresh at $2,
+        # 600k at $0.10, 100k at $2.50 -> 0.60 + 0.06 + 0.25
+        self.assertAlmostEqual(llm.cost_usd(1000000, 0, 600000, 100000), 0.91)
+
+    def test_cached_tokens_go_to_the_ledger(self):
+        payload = {"model": "anthropic/claude-sonnet-5.5", "choices": [{"message": {"content": "x"}}],
+                   "usage": {"prompt_tokens": 1000, "completion_tokens": 10,
+                             "prompt_tokens_details": {"cached_tokens": 800,
+                                                       "cache_write_tokens": 150}}}
+        with mock.patch.dict(os.environ, ENV):
+            llm.chat([{"role": "user", "content": "hi"}], purpose="t", ledger_path=self.ledger,
+                     opener=opener_returning(payload, []))
+        [line] = self.lines()
+        self.assertEqual((line["cached_tokens"], line["cache_write_tokens"]), (800, 150))
+        self.assertAlmostEqual(line["cost_usd"], llm.cost_usd(1000, 10, 800, 150))
+
     def test_success_writes_one_ledger_line(self):
-        payload = {"id": "gen-1", "model": "test/model",
+        payload = {"id": "gen-1", "model": "anthropic/claude-sonnet-5.5",
                    "choices": [{"message": {"content": "pong"}}],
                    "usage": {"prompt_tokens": 12, "completion_tokens": 3, "cost": 0.00005}}
         seen = []

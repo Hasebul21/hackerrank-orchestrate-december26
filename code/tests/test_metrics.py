@@ -155,9 +155,13 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual((s["value"], s["status"], s["meets_limit"]), (None, "pending", None))
 
     def test_bound_with_wrong_denominator_is_rejected(self):
-        bound = dict(kind="secondary_bound", quote=BOUND_642, ad_id="ad_191",
-                     value={"failures": 0, "unresolved": 2, "denominator": 50})
-        s = self.rows("case_642", [bound])[("ad_191", "scope_1462")]["secondary"]
+        # S11: the tool now rejects it (neither 50 nor 48 is written in the quote), so the
+        # secondary stays pending.
+        t = Tools(self.ds, self.req["case_642"])
+        res = t.record_question_fact("secondary_bound", {"failures": 0, "unresolved": 2,
+                                     "denominator": 50}, BOUND_642, ad_id="ad_191")
+        self.assertFalse(res["accepted"])
+        s = self.rows("case_642")[("ad_191", "scope_1462")]["secondary"]
         self.assertEqual(s["status"], "pending")
 
     def test_bad_bound_value_not_accepted(self):
