@@ -14,11 +14,15 @@ uv pip install --python .venv/bin/python -r code/requirements.txt
 Without uv (this venv includes pip):
 
 ```sh
-python3.9 -m venv .venv
+python3 -m venv .venv
 .venv/bin/python -m pip install -r code/requirements.txt
 ```
 
-The only dependency is `imageio-ffmpeg==0.6.0`, which bundles its own ffmpeg for video frames, so nothing needs a system install. Calls to OpenRouter use the standard library. Copy `code/.env.example` to `.env` at the repository root and set the API key. The model ID in it is already `anthropic/claude-haiku-5.5` (DECISIONS.md D17).
+Any python3 of version 3.9 or newer works; check with python3 -V.
+
+The only dependency is `imageio-ffmpeg==0.6.0`, which bundles its own ffmpeg for video frames, so nothing needs a system install. Calls to OpenRouter use the standard library.
+
+API key and model: the simplest way is to export both in the shell, `export OPENROUTER_API_KEY=<your key>` and `export OPENROUTER_MODEL=anthropic/claude-haiku-5.5` (DECISIONS.md D17). Instead, a `.env` file is read from the folder above `main.py`: in this repository that is the repository root (copy `code/.env.example` to `.env` there and set the key; its model ID is already `anthropic/claude-haiku-5.5`); from an unzipped `code.zip` it is the folder that contains the unzipped folder. A value already set in the shell wins over `.env`.
 
 ## Reproduce output.csv
 
@@ -28,7 +32,7 @@ One command, from the repository root:
 OPENROUTER_MODEL=anthropic/claude-haiku-5.5 .venv/bin/python code/main.py --agent --workers 8 --run-id <new run id>
 ```
 
-It reads `dataset/`, runs the agent on every request with Claude Haiku 5.5 through OpenRouter, and writes `output.csv` at the repository root. The command names the model because a value already set in the shell wins over `.env`. The first line of the run prints the model in use. Each finished case is saved in `.cache/runs/<run id>/`, so the same command with the same run ID resumes after a crash without paying again for finished cases. A new run ID runs every case afresh. Without `--agent`, the command writes the code-only plan and calls no model. Both default paths are resolved from `main.py`'s own folder, so the command also works from `code/` (`../.venv/bin/python main.py`). From an extracted `code.zip` (which has no `dataset/`), pass the kickoff inputs: `--dataset <path to dataset>`. Options: `--out <file>`, `--cases case_50,case_62` (scored or sample IDs), `--check` (date-filter self-checks).
+It reads `dataset/`, runs the agent on every request with Claude Haiku 5.5 through OpenRouter, and writes `output.csv` at the repository root. The command names the model because a value already set in the shell wins over `.env`. The first line of the run prints the model in use. Each finished case is saved in `.cache/runs/<run id>/`, so the same command with the same run ID resumes after a crash without paying again for finished cases. A new run ID runs every case afresh. Without `--agent`, the command writes the code-only plan and calls no model. Both default paths are resolved from `main.py`'s own folder, so the command also works from `code/` (`../.venv/bin/python main.py`). From an extracted `code.zip` (which has no `dataset/`), pass the kickoff inputs: `--dataset <path to dataset>` (see "Running from code.zip" below). Options: `--out <file>`, `--cases case_50,case_62` (scored or sample IDs), `--check` (date-filter self-checks).
 
 Checks, all with the project interpreter:
 
@@ -38,7 +42,29 @@ Checks, all with the project interpreter:
 .venv/bin/python code/llm.py --ping      # one OpenRouter call, logged to .cache/ledger.jsonl
 ```
 
-Status (build step B8): `output.csv` comes from run `s12-d19-full-500` with model `anthropic/claude-haiku-5.5` (500 requests, 2,080 model calls, $1.5470; see `evaluation/usage_report.md`). It was run as the command above with `--run-id s12-d19-full-500`, first in four `--cases` chunks of 125, then once without `--cases`, which found all 500 cases saved and wrote `output.csv`. `validate.py`: VALID. Evaluator: 420 PASS, 80 WARN, 0 FAIL.
+Status (build step B8): `output.csv` comes from run `s12-d19-full-500` with model `anthropic/claude-haiku-5.5` (500 requests, 2,080 model calls, $1.5470; see `evaluation/usage_report.md`). It was run as the command above with `--run-id s12-d19-full-500`, first in four `--cases` chunks of 125, then once without `--cases`, which found all 500 cases saved and wrote `output.csv`. `validate.py`: VALID. Evaluator: 417 PASS, 83 WARN, 0 FAIL (after the D20 evaluator checks).
+
+## Running from code.zip
+
+`code.zip` holds the contents of `code/` at its root, with no `dataset/`, `.venv` or `.cache/`. From the unzipped folder, with Python 3.9:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+export OPENROUTER_API_KEY=<your key>
+export OPENROUTER_MODEL=anthropic/claude-haiku-5.5
+mkdir -p <out folder>
+.venv/bin/python main.py --agent --workers 8 --run-id <new run id> \
+  --dataset <path to dataset> --out <out folder>/output.csv \
+  --runs-dir <runs folder> --traces <traces folder>
+.venv/bin/python validate.py --output <out folder>/output.csv --requests <path to dataset>/marketing_requests.csv
+```
+
+- `--dataset`: the kickoff `dataset/` folder (required: the zip has none).
+- `--out`: the output CSV. Its folder must already exist; the run does not create it.
+- `--runs-dir` (optional): where each finished case is saved, one folder per run ID. The default is `../.cache/runs/`. The same run ID with the same folder resumes and calls the model only for cases not saved yet.
+- `--traces` (optional): where the agent traces go. The default is `traces/` in the unzipped folder, which already holds the 500 traces of the submitted run and would be overwritten case by case.
+- The call ledger (`../.cache/ledger.jsonl`) and the video frames (`../.cache/frames/`) are always written in the folder above the unzipped folder; no flag moves them.
 
 ## How comparison results are used
 
