@@ -22,10 +22,20 @@ Rules in one place:
   blocks the ad (T5c). The base is the request's budget_usd (T19).
 - Incentive reservation (D6): at most one booking, the best ad whose secondary
   is settled (confirmed) and passes.
+- Indivisible blocks (D19): an in-force ad limit whose reason says "indivisible"
+  is all or nothing: the ad gets exactly max_spend_usd or $0, never part of it.
+  When the question says "at most one complete block", only one such block may be
+  booked: the one with the highest projected count (block / historical spend x
+  outcomes, rounded down), D3 order on ties. case_54: ad_41 $150 projects 11,
+  ad_42 $71 projects 7, so ad_41 $150 and $10 unallocated.
 Money is counted in integer cents, so sums never drift.
 """
+import math
+import re
 from fractions import Fraction
 from typing import Dict, List, Optional, Tuple
+
+ONE_BLOCK = re.compile(r"\bat most one complete block\b", re.I)  # D19, the 10 block questions
 
 
 # ---- money --------------------------------------------------------------------
@@ -47,6 +57,28 @@ def _num_id(x):
         return int(str(x).rsplit("_", 1)[1])
     except (IndexError, ValueError):
         return 0
+
+
+# ---- indivisible blocks (D19) -----------------------------------------------------
+
+def indivisible(limit):
+    # type: (Optional[Dict]) -> bool
+    """The limit is a signed block booked whole or not at all (its reason says so)."""
+    return bool(limit) and "indivisible" in (limit.get("reason") or "").lower()
+
+
+def one_block_question(request):
+    # type: (Dict) -> bool
+    return bool(ONE_BLOCK.search(request.get("question") or ""))
+
+
+def projected_count(block_usd, spend_usd, outcomes):
+    # type: (float, float, Optional[int]) -> Optional[int]
+    """The question's own rule: quoted budget / historical spend x outcomes of that
+    delivery, rounded down. case_54 ad_41: 150 / 1453.08 x 108 = 11.15 -> 11."""
+    if outcomes is None or not spend_usd:
+        return None
+    return int(math.floor(Fraction(str(block_usd)) / Fraction(str(spend_usd)) * outcomes))
 
 
 # ---- question filters -----------------------------------------------------------
@@ -146,7 +178,11 @@ def candidates(rows, request, facts=None, limits=None):
                         "efficiency": efficiency(row, request, reserve),
                         "secondary_rate": Fraction(num, den) if den else None,
                         "outcomes": row["qualifying_outcomes"] or 0,
-                        "primary_value": prim["value"], "limit": limit})
+                        "primary_value": prim["value"], "limit": limit,
+                        "projected_block": projected_count(
+                            limit["max_spend_usd"], row["spend_usd"], row["qualifying_outcomes"])
+                        if indivisible(limit) else None,
+                        "spend_usd": row["spend_usd"]})
     return passing, dropped
 
 
@@ -172,6 +208,8 @@ def book(ranked, scope_room, budget_usd, single=False):
     which of the three stopped it. case_26: ad_120 Florida stops at $25
     (ad-limit_06), ad_120 California at $87 (scope cap), ad_117 Florida takes
     the $50 left under the Florida $105 cap; budget left 0.
+    An indivisible limit (D19) gets exactly its amount when budget and scope cap
+    have room for all of it, else $0.
     """
     left = cents(budget_usd)
     scope_left = {s: (None if cap is None else cents(cap)) for s, cap in scope_room.items()}
@@ -181,7 +219,16 @@ def book(ranked, scope_room, budget_usd, single=False):
         caps = [(left, "budget")]
         if scope_left.get(scope_id) is not None:
             caps.append((scope_left[scope_id], "scope cap %s" % scope_id))
-        if limit is not None:
+        if indivisible(limit):
+            block = cents(limit["max_spend_usd"])
+            room, short = min(caps, key=lambda x: x[0])
+            if room < block:
+                steps.append({"ad_variant_id": ad_id, "scope_id": scope_id, "usd": 0,
+                              "stopped_by": "indivisible block %s $%s does not fit the %s left"
+                                            % (limit["limit_id"], usd(block), short)})
+                continue
+            caps = [(block, "indivisible block %s" % limit["limit_id"])]
+        elif limit is not None:
             caps.append((cents(limit["max_spend_usd"]), "ad limit %s" % limit["limit_id"]))
         amount, stopped_by = min(caps, key=lambda x: x[0])
         if amount <= 0:
@@ -214,12 +261,36 @@ def allocate(rows, request, scopes, limits=None, facts=None):
         dropped.append({"ad_variant_id": c["ad_variant_id"], "scope_id": c["scope_id"],
                         "reason": "scope not eligible"})
     ranked = sorted(passing, key=lambda c: rank_key(c, request["secondary_operator"]))
+    blocks = []  # D19: the one-block choice, for the plan and the rationale
+    if one_block_question(request):
+        cands = [c for c in ranked if indivisible(c["limit"])]
+        order = sorted(cands, key=lambda c: (-(c["projected_block"] if c["projected_block"]
+                                                is not None else -1),
+                                             rank_key(c, request["secondary_operator"])[1:]))  # D3
+        chosen = order[0] if order else None
+        for c in order:
+            blocks.append({"ad_variant_id": c["ad_variant_id"], "scope_id": c["scope_id"],
+                           "limit_id": c["limit"]["limit_id"],
+                           "block_usd": c["limit"]["max_spend_usd"],
+                           "historical_spend_usd": c["spend_usd"], "outcomes": c["outcomes"],
+                           "projected_count": c["projected_block"], "chosen": c is chosen})
+            if c is not chosen:
+                ranked.remove(c)
+                dropped.append({"ad_variant_id": c["ad_variant_id"], "scope_id": c["scope_id"],
+                                "reason": "the question allows one complete block; %s projects "
+                                          "%s, %s projects %s" % (
+                                              chosen["ad_variant_id"], chosen["projected_block"],
+                                              c["ad_variant_id"], c["projected_block"])})
+        if chosen is not None:  # the chosen block is booked first
+            ranked.remove(chosen)
+            ranked.insert(0, chosen)
     room = {s["scope_id"]: s["max_spend_usd"] for s in scopes if s["scope_id"] in eligible}
     result = book(ranked, room, request["budget_usd"],
                   single=request.get("incentive_cost_usd") is not None)
     result["ranking"] = [{"ad_variant_id": c["ad_variant_id"], "scope_id": c["scope_id"],
                           "primary_value": c["primary_value"]} for c in ranked]
     result["dropped"] = dropped
+    result["blocks"] = blocks
     total = sum(cents(a["allocation_usd"]) for a in result["allocations"])
     assert total + cents(result["unallocated_budget_usd"]) == cents(request["budget_usd"])
     return result

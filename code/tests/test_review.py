@@ -43,6 +43,13 @@ class ReviewTest(unittest.TestCase):
         """The code-only row as CSV cells; `edit` changes the parsed dict first."""
         req = self.req[case_id]
         r = agent.code_row(req, Tools(self.ds, req).compute_plan())
+        if case_id == "case_50":
+            # The code-only row has no question facts, so its test is unpriced; the agent's facts
+            # price it from ad-limit_10 (R6). Same fields as case_50 in output.csv.
+            for c in r["comparisons_json"]:
+                if c.get("status") == "proposed":
+                    c.update({"estimated_cost_usd": 50, "available_for_test_usd": r["unallocated_budget_usd"],
+                              "fits_budget": True, "fits_deadline": True})
         if rationale is not None:
             r["rationale"] = rationale
         if edit:
@@ -183,6 +190,89 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(self.review("case_50", row, good_trace(retries=1))["verdict"], "WARN")
         res = self.review("case_50", row, good_trace(fallback=True))
         self.assertEqual((res["verdict"], self.warned(res)), ("WARN", ["V1"]))
+
+    # ---- D20 soft re-checks: the good row passes the check, the broken row is a WARN ----
+    def status(self, res, check_id):
+        """None when the check did not apply, else (ok, level)."""
+        hit = [(ok, lvl) for (n, lvl, ok, _) in res["checks"] if n.split()[0] == check_id]
+        return hit[0] if hit else None
+
+    def pair(self, case_id, good, bad, check_id, trace=None):
+        res_good = self.review(case_id, self.row(case_id, good), trace)
+        res_bad = self.review(case_id, self.row(case_id, bad), trace)
+        self.assertEqual(self.status(res_good, check_id), (True, evaluate.WARN), res_good["checks"])
+        self.assertEqual(self.status(res_bad, check_id), (False, evaluate.WARN), res_bad["checks"])
+        self.assertEqual(self.failed(res_bad), self.failed(res_good))  # never a FAIL
+        return res_bad
+
+    @staticmethod
+    def creative(ad, element, reference):
+        def edit(r):
+            r["creative_recommendations_json"] = [
+                {"ad_variant_id": ad, "element": element, "proposed_change": "keep", "reference": reference}]
+        return edit
+
+    def test_r3_quoted_copy_must_be_the_ads_copy(self):
+        res = self.pair("case_85",
+                        self.creative("ad_97", "caption opening line", "Looking for early-access drops?"),
+                        self.creative("ad_97", "caption opening line", "Order the drop in the PUMA app."),
+                        "R3")
+        self.assertIn("Order the drop", res["reason"])
+        # an image description or a headline is not a copy quote: R3 does not apply
+        for el, ref in (("image", "Image detail: 'Order the drop'"), ("headline", "Order the drop")):
+            res = self.review("case_85", self.row("case_85", self.creative("ad_97", el, ref)))
+            self.assertIsNone(self.status(res, "R3"))
+
+    def test_r4_window_bounds_within_50_ms_of_a_segment_bound(self):
+        # ad_195 segments: 0-1667, 1667-3700, 3700-5200 ms
+        self.pair("case_456",
+                  self.creative("ad_195", "video opening", u"00:01.7–00:03.7 (Quick Share label)"),
+                  self.creative("ad_195", "video opening", u"00:01.9–00:03.7 (Quick Share label)"),
+                  "R4")
+        # a frame still is not a window bound: R4 does not apply
+        res = self.review("case_456", self.row("case_456", self.creative(
+            "ad_195", "video opening", "frame at 00:02.3 shows the label")))
+        self.assertIsNone(self.status(res, "R4"))
+
+    def test_r5_analyzed_finding_matches_the_raw_arms(self):
+        def finding(text):
+            def edit(r):
+                r["comparisons_json"] = [{
+                    "status": "analyzed", "comparison_id": "ab-test_219", "arms": ["arm_01", "arm_02"],
+                    "varied": ["caption"], "held_fixed": ["audience"], "finding": text}]
+            return edit
+        arm1 = "arm_01: $8.46 per order, $880.16 spend, 104 outcomes; uninstall rate 8.73% (88/1008). "
+        # arm_02 in the cohort scope only (delivery_540; the refill delivery_541 left out, N8)
+        good = finding(arm1 + "arm_02: $11.00 per order, $528.08 spend, 48 outcomes; 8.0% (32/400).")
+        bad = finding(arm1 + "arm_02: $9.99 per order, $528.08 spend, 50 outcomes; 7.5% (30/400).")
+        res = self.pair("case_219", good, bad, "R5")
+        self.assertIn("arm_02", res["reason"])
+
+    def test_r6_record_priced_test_needs_cost_and_deadline_fields(self):
+        # case_433: slot prices are in ad-limit_697/698, the result date is in the question
+        def proposed(extra):
+            def edit(r):
+                c = {"status": "proposed", "comparison_id": None, "arms": ["a", "b"], "varied": ["line"],
+                     "held_fixed": ["audience"], "decision_rule": "Switch if failures stay at or below 8%."}
+                c.update(extra(r))
+                r["comparisons_json"] = [c]
+            return edit
+        good = proposed(lambda r: {"estimated_cost_usd": 22, "fits_budget": True, "fits_deadline": True,
+                                   "available_for_test_usd": r["unallocated_budget_usd"]})
+        bad = proposed(lambda r: {"fits_deadline": None})
+        res = self.pair("case_433", good, bad, "R6")
+        self.assertIn("ad-limit_", res["reason"])
+        self.assertIn("fits_deadline is null", res["reason"])
+
+    def test_r7_playback_window_question_needs_bounds(self):
+        # case_126 asks for "the portion that actually ran" and has segment reports
+        def no_window(r):
+            r["creative_recommendations_json"] = []
+            r["rationale"] = "Fund the eligible edit. A new readout would change the plan."
+        def window(r):
+            no_window(r)
+            r["rationale"] += " The played window is 00:00-00:03.0."
+        self.pair("case_126", window, no_window, "R7")
 
     # ---- hand checks and the report --------------------------------------------------
     def test_hand_check(self):

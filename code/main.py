@@ -34,7 +34,7 @@ def stub_row(ds, request):
     summary = ", ".join("%s %d" % (k.replace("_", " "), v) for k, v in counts.items())
     plan = Tools(ds, request).compute_plan()
     return agent.code_row(request, plan, "%s Records visible at as_of %s: %s."
-                          % (agent.code_rationale(plan), request["as_of"], summary))
+                          % (agent.code_rationale(plan, request), request["as_of"], summary))
 
 
 def run_checks(ds):

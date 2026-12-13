@@ -291,3 +291,94 @@ Decided in session S11 (b8-evaluator), 2026-12-13, by me.
 - Cost: Sonnet about $0.053 to $0.073 per case. Haiku $0.0034 per case on the full run `s11-haiku-full-500` (500 cases, $1.7214).
 - Prices (USD per million tokens): input $0.10, output $0.50, cache reads $0.01, cache writes $0.125 (`llm.PRICES`; ours equals OpenRouter's cost on every call).
 - The run command names the model (`OPENROUTER_MODEL=anthropic/claude-haiku-5.5 .venv/bin/python code/main.py --agent ...`), because `llm.load_env()` does not override a variable already set in the shell. That is how this session first ran on Sonnet. The ledger records all 2,356 calls of `s11-haiku-full-500` as `anthropic/claude-haiku-5.5`.
+
+## D18. Ad records and unfunded deliveries as evidence; C3 tolerance; media paths as ad IDs (S12)
+
+Decided in session S12 (round1), 2026-12-13, by me. I picked the class to fix first (Scorer A) and gave the cause; the agent checked it on case_17 and case_636 and proposed the fixes; I approved all four ("swap only when the owner ad is clear; otherwise R1 still fires"; "the delivery detail must give the spend and say why the row was not funded"). Left out on purpose: a keyword rule for case_09 and case_17 (tuning to the samples) and the R2a follow-up (frame times in seconds).
+
+**What changed and why:**
+
+1. **Ad records as evidence (Scorer A).** `evidence.ad_refs()` adds the ad record (its copy and CTA) for an ad whose own text the plan used: an ad with an accepted required_wording fact (`code_refs`, so the fallback row has it too) and the ad of each accepted creative recommendation (`agent.build_row`, after the model's refs). Why: `evidence.py` never cited an ad record, and Haiku rarely cites `ad_XX` itself; the samples cite the ad when the answer depends on its text (13 refs in 9 sample cases, dev and holdout). My guess (a required_wording fact) did not hold on dev: no dev case in this class had one in `s12-haiku-samples37`; the creative trigger covers 3 of 8 dev refs (case_636 ad_139, case_33 ad_85, case_34 ad_13).
+2. **Every decision row's delivery (Scorer B).** `code_refs` now cites the delivery of every decision row, not only funded ones. An unfunded row's detail gives the spend and why it got nothing: the failed rule (`not_funded`, e.g. "secondary pending") or "no room: <stopped_by>" from a $0 booking step. Why: the code already cited those rows' outcome and secondary reports; the delivery is the spend side of the same cost. 4 of 5 dev misses (case_13, case_22 x2, case_23); case_15 delivery_249 is not a decision row.
+3. **C3 within 50 ms (`verify.C3_TOLERANCE_MS`).** A timestamp's start and end must each be within 50 ms of a visible segment bound. Why: the model writes bounds to 0.1 s ("00:33.0" for 33011 ms); 14 of 15 C3 errors in `s12-haiku-full-500` were within 50 ms, and two of them (case_192, case_612) fell back and lost their creative recommendations. case_246 ("00:02.9" for 3000 ms) still fails.
+4. **Media path to ad ID before the verifier (R1b).** `agent.resolve_media_paths()` runs on each submitted draft. In a creative recommendation, a path that is one of that recommendation's own ad's files becomes its `ad_variant_id`; in `evidence_refs`, a path becomes an ad ID only when exactly one of the case's ads owns it, or exactly one ad named by a creative recommendation owns it. Anything else is left, so R1 still fires. Why: paths are shared (213 ads, 80 paths; case_446's image belongs to 5 ads, case_639's to 4), so a plain lookup would guess. The trace keeps the model's own arguments; the verifier entry lists the swaps (`media_swaps`).
+
+**Replay before coding** (saved drafts of `s12-haiku-full-500` through a scratch copy of the verifier; code not changed):
+- Last drafts of the fallbacks: case_192 C3 → passes; case_612 C3 → passes; case_246 C3 → still C3; case_446 R1 → passes with the swap; case_639 C4+R1+R2 → C4+R2 (still a fallback: it quoted an address from the image).
+- First drafts: case_71 and case_376 (C3) pass; 7 R1b cases pass (case_103, 132, 242, 257, 320, 581, 595).
+
+**Checks:**
+- Tests: 188 OK (12 new in `code/tests/test_d18.py`; `test_agent` now expects the unfunded delivery_01 with its reason). Mutation checks, each fails tests: tolerance 0 (1), swap off (3), ad refs off (3), not-funded reasons off (3).
+- Dev 28, run `s12-d18-dev28`: decision exact 28/28, metric fields 212/212, comparisons 6/6, evidence recall 576/583 (was 570), 0 fallbacks, 1 retry, $0.1207.
+- Full run `s12-d18-full-500` (Haiku 5.5): VALID; 7 fallbacks (expected about 2): R2a frame times 3 (case_71, case_246, case_435), S1 1 (case_275), K1 1 (case_63), C2 1 (case_109), C4 1 (case_409); none from C3 or R1b. 74 retries. First-draft C3 in WARN cases 9 → 2, R1 on a media path 15 → 3. Evaluator 419 PASS, 81 WARN (D6 2), 0 FAIL; hand checks 15/15. 2,103 calls (16 timeouts, all retried), $1.5346. Evidence refs 5,366 → 5,776 (313 ad records).
+- Holdout 9, run `s12-d18-holdout9`, scored only after the code froze: decision exact 9/9, metric fields 58/58, comparisons 3/3, evidence recall 163/169 (unchanged; misses: 5 ad records, 1 delivery).
+- case_50 leaves $51; case_36 gives ad_09 $125. 9 allocations differ from `s12-haiku-full-500`, all from different question facts the model recorded (7 required_wording, 2 min_outcomes), not from D18.
+- Before and after on all 37 samples (no code change between the two D18 sample runs). Before: `s12-haiku-samples37` (pre-D18 code). After: `s12-d18-samples37b` ($0.1424, 0 fallbacks, 1 retry; holdout looked at a second time, nothing tuned on it). Evaluator verdicts come from `evaluate.review_case` on the sample requests; FAIL counts for the full runs are from `code/evaluation/main.py`.
+
+  | Measure | Dev before | Dev after | Holdout before | Holdout after |
+  |---|---|---|---|---|
+  | Allocation exact | 28/28 | 28/28 | 9/9 | 9/9 |
+  | Unallocated exact | 28/28 | 28/28 | 9/9 | 9/9 |
+  | Primary status | 212/212 | 212/212 | 58/58 | 58/58 |
+  | Secondary status | 212/212 | 212/212 | 58/58 | 58/58 |
+  | meets_limit | 212/212 | 212/212 | 58/58 | 58/58 |
+  | Evidence recall | 570/583 | 578/583 | 163/169 | 165/169 |
+
+  Evaluator on the 37 samples: 34 PASS, 3 WARN, 0 FAIL before; 36 PASS, 1 WARN, 0 FAIL after. On the full run: 0 FAIL before (`s12-haiku-full-500`, 415 PASS, 85 WARN) and 0 FAIL after (`s12-d18-full-500`, 419 PASS, 81 WARN). D18 changes no allocation, unallocated amount or metric by design; it moves evidence recall and the WARN count. Holdout recall moved between the two D18 runs (163 and 165) with the same code: model variance in cited refs.
+
+## D19. Indivisible ad-limit blocks; the fallback rationale names goal, limit and change (S12)
+
+Decided in session S12 (round1), 2026-12-13, by me, after the Q1 requirements check. Yes to #1 and #4 in one rerun. No to #6 (the language check stays a prompt line; README known limit) and #7 (D13 stands). #5 (evaluator re-checks of creative claims and analyzed findings) only if time is left; not done.
+
+**What changed and why:**
+
+1. **Indivisible blocks (#1).** Q1 found 10 scored questions that say "Book at most one complete block at its signed amount. No partial blocks.", and the in-force ad limits say "Signed indivisible booking ... No partial placement". `allocate.book()` read every limit as a cap, so all 10 booked a partial block plus a second ad (case_54: ad_42 $71 + ad_41 $89), and the evaluator passed them. No sample case has this wording, so dev could not show it. Now (`allocate.py`):
+   - An in-force ad limit whose reason says "indivisible" is all or nothing: exactly `max_spend_usd` when the budget and scope cap have room for all of it, else $0 ("does not fit the ... left").
+   - When the question says "at most one complete block", only one such block is booked: the highest projected count (block ÷ historical spend × outcomes of that delivery, rounded down, `projected_count()`), ties by D3 (secondary rate, outcomes, ad ID). It must still pass the secondary check. The others are dropped with the reason; the plan carries `blocks` (each block, its projected count, `chosen`). Leftover money stays unallocated.
+   - The rationale must match: verifier rule T5 requires a one-block rationale to name the booked ad and its amount.
+   - Evaluator: a hard D4 check that an indivisible limit is funded exactly or not at all (`evaluate.review_case`), and case_54 as the 16th hand check.
+2. **Fallback rationale (#4).** `agent.code_rationale(plan, request)` now opens with the client's goal and secondary limit ("Goal: the lowest cost per ..., with ... <= 12%."), says why money is left ("no ad passes", "no other passing ad has room", "the question allows one complete block, booked whole") and what would change the plan (a pending row by name, an ad that meets the limit, or a block that fits). Why: the 5 fallbacks of `s12-d18-full-500` named neither goal nor limit, and case_109 and case_275 left money without saying what would change the plan (D6 WARN).
+
+**The 10 cases** (blocks: ad, $block, projected count; * = booked):
+
+| Case | Blocks | Old (`s12-d18-full-500`) | New (`s12-d19-full-500`) |
+|---|---|---|---|
+| case_54 | ad_41 $150 (11) *; ad_42 $71 (7) | ad_42 $71, ad_41 $89; $0 left | ad_41 $150; $10 left |
+| case_63 | ad_28 $131 (15) *; ad_29 $62 (9) | ad_29 $62, ad_28 $83; $0 left | ad_28 $131; $14 left |
+| case_197 | ad_76 $142 (32) *; ad_75 $69 (20) | ad_75 $69, ad_76 $86; $0 left | ad_76 $142; $13 left |
+| case_247 | ad_132 $107 (17) *; ad_131 $53 (12) | ad_131 $53, ad_132 $67; $0 left | ad_132 $107; $13 left |
+| case_307 | ad_42 $151 (18) *; ad_41 $75 (13) | ad_41 $75, ad_42 $85; $0 left | ad_42 $151; $9 left |
+| case_308 | ad_131 $112 (12) *; ad_132 $55 (8) | ad_132 $55, ad_131 $65; $0 left | ad_131 $112; $8 left |
+| case_440 | ad_29 $138 (19) *; ad_28 $65 (12) | ad_28 $65, ad_29 $80; $0 left | ad_29 $138; $7 left |
+| case_477 | ad_12 $116 (18) *; ad_13 $57 (12) | ad_13 $57, ad_12 $73; $0 left | ad_12 $116; $14 left |
+| case_520 | ad_13 $123 (13) *; ad_12 $60 (8) | ad_12 $60, ad_13 $70; $0 left | ad_13 $123; $7 left |
+| case_586 | ad_75 $139 (29) *; ad_76 $73 (19) | ad_76 $73, ad_75 $82; $0 left | ad_75 $139; $16 left |
+
+Each block has one delivery, both blocks pass the secondary check, and no other ad passes in these cases; no other scored case has an indivisible limit or the phrase. Every new rationale names the booked block (T5 rejected no draft). case_54: "Fund ad_41 in California (scope_336) with the one signed $150 block, leaving $10 of the $160 budget unallocated. It projects 11 retained orders ..."
+
+**Checks:**
+- Tests: 198 OK (10 new in `code/tests/test_d19.py`). Mutation checks, each fails tests: indivisible off (7), one-block rule off (5), projected count 0 (5), T5 off (2), the change sentence off (1), goal text off (1), the evaluator's indivisible D4 off (1). Code-only plan: exactly the 10 block cases change allocation or metrics; VALID.
+- Dev 28, run `s12-d19-dev28`: decision exact 28/28, metric fields 212/212, comparisons 6/6; evidence recall 575/583, one below the 576 baseline. D19 does not touch dev (no blocks, 0 fallbacks); the missed refs move between runs (D18 code: 576 and 578). I chose to go on and record it here. $0.1185.
+- Full run `s12-d19-full-500`: VALID; 2,080 calls (0 failed), $1.5470; 7 fallbacks (case_41, 126, 184, 192, 379, 435, 490), 73 retries; evaluator 420 PASS, 80 WARN (all V1), 0 FAIL, D6 0; hand checks 16/16. The updated evaluator on the old `s12-d18-full-500` output: 10 FAIL, exactly the 10 block cases. All 7 fallback rationales state the goal and limit; case_490 ($41 left) says what would change the plan.
+- 21 allocations differ from `s12-d18-full-500`: the 10 block cases, and 11 others from question facts the model recorded differently (required_wording in 10, min_outcomes in 2; case_61 both). case_50 still leaves $51; case_36 still gives ad_09 $125.
+- Holdout 9, run `s12-d19-holdout9`, scored only after the code froze: decision exact 9/9, metric fields 58/58, comparisons 3/3, evidence recall 165/169. $0.0324.
+
+## D20. Evaluator soft re-checks R3-R7; output.csv frozen (S12)
+
+Decided in session S12 (round1), 2026-12-13, by me, after the requirements audit of `s12-d19-full-500` (Quality checks session). `output.csv` is frozen as run `s12-d19-full-500`: no logic change that touches the CSV and no more full runs. #6 (evaluator depth) is done in the evaluator only; #3, #4 and #5 stay as README known limits so the CSV stays the output of one run. Time limit 13:30 Dhaka; done at about 11:50.
+
+**What changed and why:** the problem statement asks the evaluator whether creative claims follow from the evidence and whether a proposed test addresses cost and timing. The evaluator re-checked metrics, limits and IDs, but not those. Five soft checks were added to `evaluate.review_case()`. Each is a WARN, never a FAIL, and each uses the evaluator's own SQL (`evaluate.Raw`, now also returning visible segment reports, and `Raw.arms()` for a comparison's assigned deliveries):
+
+1. **R3 quoted copy.** A copy line quoted in a creative recommendation (element copy, line, caption, sentence, CTA, button or body, word-bounded, so not "headline"; the reference not an image, frame or video description) must be in the copy or CTA of that ad, or of an ad the row cites (directly or through a delivery), since a line may be borrowed from a variant or peer.
+2. **R4 window bounds.** Each end of a cited time window (`00:01.7-00:03.7`, `1.7 s to 3.7 s`) must be within 50 ms (as C3) of a segment bound of that ad, reported by as_of. Frame stills and clock times ("10:00 AM", "12:45 lock screen") are not window bounds and are not checked.
+3. **R5 analyzed findings.** Each arm is recomputed from the raw ab_tests, delivery, outcome (success event) and secondary (secondary metric) rows, latest by as_of, pooled over its assigned deliveries. The finding must contain the outcomes or the cost per outcome, and the secondary rate or its counts, or say pending. Following N8, a finding may instead match the deliveries in the cohort scope (the scope of the comparison's first delivery): case_219 and case_52 rightly leave out a refill delivery recorded in another scope.
+4. **R6 priced tests.** A proposed test is priced when a test_price fact was recorded, the question gives a price, or a visible ad-limit reason does ("costs $22 total", "$22 for each arm", "setup is $6 once"; a reason saying indivisible or "not a per-arm test fee" is a media block, not a test price). Then `estimated_cost_usd`, `available_for_test_usd` and `fits_budget` must be present. When the question gives a result date ("readout"/"result" ... "by"/"before" followed by a date), `fits_deadline` must be true or false. The R2 cost-field branch moved here; R2 keeps the decision rule and available = unallocated.
+5. **R7 playback window.** When the question asks which portion played (playback window, portion, footage, played, viewers saw, segment) and the case has segment reports, the row must give a start-end window somewhere (creative, comparisons, evidence or rationale).
+
+The first pass flagged 27 R3, 5 R4, 4 R5 and 4 R6 cases that were the checks' errors, not the agent's: image headlines and on-image text, borrowed lines from cited ads, frame stills and clock times, refill deliveries outside the cohort, and "test result before the demo preview" read as a date. Each rule was narrowed as above; every narrowing is in a test.
+
+**Result on `s12-d19-full-500`** (output.csv unchanged, sha1 577efb3d; usage_report.md byte for byte the same; no model calls): 417 PASS, 83 WARN, 0 FAIL (was 420 / 80 / 0). R3 applied 97, flagged 1 (case_326: "Open on the scheduled post preview; Scheduling checklist" is in no ad's copy). R4 applied 19, flagged 0. R5 applied 96 arms, flagged 0. R6 applied 20, flagged 2 (case_433, case_459: prices in ad-limit_697/700, cost fields missing; case_433 `fits_deadline` null). R7 applied 12, flagged 3 (case_126, case_379, case_435, all code fallbacks, already WARN by V1). New WARN cases: case_326, case_433, case_459.
+
+**Tests:** 5 new in `code/tests/test_review.py` (good row passes, broken row WARNs, no new FAIL, and the narrowed cases do not apply); 203 OK with `.venv/bin/python`. Mutation check: with each of R3-R7 disabled, its test fails. The test helper gives case_50's code-only proposed test the cost fields of its output.csv row, because the code-only row has no question facts and R6 now sees the price in ad-limit_10.
+
+**Known limits (README):** #3 test prices from an ad-limit record (case_433, case_459), #4 fallback rows without the played window (case_126, case_379, case_435), #5 language comparisons without the audience's language setting (all 8: case_388, case_455, case_638-643; the audit named 4, a recheck found case_642/643 state es-US only in a scope evidence ref and case_638/639/641 not at all). R3 does not check image headlines; R5 does not check which arm a number is attributed to.

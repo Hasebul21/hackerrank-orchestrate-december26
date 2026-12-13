@@ -17,7 +17,8 @@ rule ID, so a rejection names the rule (plan.md B7):
       (plan.md §3: the model may restate a number but cannot set one)
   C1  a creative names a client ad of this campaign, or null for a new ad
   C2  no claim about an element the ad does not have (T7: ad_116 has no copy)
-  C3  a timestamp range starts and ends on visible video segment bounds of that ad
+  C3  a timestamp range starts and ends on visible video segment bounds of that ad,
+      each within C3_TOLERANCE_MS (D18: a time written to 0.1 s, 00:33.0 for 33011 ms)
   C4  quoted copy in `reference` is in that ad's copy or CTA (T18)
   K1  comparison text maps onto a comparison the code wrote; no new rows
   K2  an analyzed test lists every changed element in `varied` (T14)
@@ -25,6 +26,8 @@ rule ID, so a rejection names the rule (plan.md B7):
   T1  the rationale carries the code's D13 sentence when there is one
   T2  money unallocated or a pending result: the rationale says what would change the plan
   T3  the rationale stays short (samples: 2-4 sentences)
+  T4  the code's missing-value sentence when a question-given value is missing (S11)
+  T5  one-block question (D19): the rationale names the booked block's ad and its amount
 """
 import bisect
 import re
@@ -38,6 +41,7 @@ _MONTHS = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?"
 _MONTH_DATE = re.compile(r"\b%s\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b|\b\d{1,2}(?:st|nd|rd|th)?"
                          r"\s+%s(?:,?\s+\d{4})?" % (_MONTHS, _MONTHS))
 _TIMESTAMP = re.compile(r"\b\d{1,2}:\d{2}(?:\.\d+)?\b")
+C3_TOLERANCE_MS = 50  # D18: half of 0.1 s, so a bound rounded to one decimal still matches
 _TS_RANGE = re.compile(r"(\d{1,2}):(\d{2}(?:\.\d+)?)\s*[–—-]\s*(\d{1,2}):(\d{2}(?:\.\d+)?)")
 _NUMBER = re.compile(r"(?<![\w.])[-−]?\d[\d,]*(?:\.\d+)?")
 _QUOTED = re.compile(r"[\"“]([^\"“”]{3,})[\"”]")
@@ -284,7 +288,8 @@ def verify_draft(draft, plan, tools):
                 s for a in tools._ads for s in segments(tools, a)]
             starts = {s["segment_start_ms"] for s in pool}
             ends = {s["segment_end_ms"] for s in pool}
-            if not (start in starts and end in ends and start < end):
+            near = lambda x, xs: any(abs(x - y) <= C3_TOLERANCE_MS for y in xs)
+            if not (near(start, starts) and near(end, ends) and start < end):
                 errors.append("C3 %s: timestamp %s is not on visible video segment bounds of %s "
                               "(starts %s, ends %s; ms)"
                               % (at, m.group(0), ad_id or "the campaign's ads",
@@ -364,6 +369,14 @@ def verify_draft(draft, plan, tools):
     missing = plan.get("missing_value_sentence")  # S11: a question-given value not applied
     if missing and _norm(missing) not in _norm(rationale):
         errors.append("T4 rationale must include this sentence word for word: %s" % missing)
+    for b in plan.get("blocks") or []:  # D19: the text must match the one booked block
+        if b["chosen"] and not (re.search(r"\b%s\b" % re.escape(b["ad_variant_id"]), rationale)
+                                and re.search(r"\$\s?%s(?!\d|\.\d)" % re.escape(_fmt(b["block_usd"])),
+                                              rationale)):
+            errors.append("T5 rationale must name the one complete block booked: %s $%s in %s "
+                          "(projected %s); the other blocks get $0"
+                          % (b["ad_variant_id"], _fmt(b["block_usd"]), b["scope_id"],
+                             b["projected_count"]))
     pending = any(r["primary"]["status"] == "pending" or r["secondary"]["status"] == "pending"
                   for r in plan["decision_metrics"])
     if (plan["unallocated_budget_usd"] or pending) and not _CHANGE.search(rationale):

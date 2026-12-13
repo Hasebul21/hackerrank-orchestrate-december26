@@ -468,6 +468,7 @@ class Tools(object):
                 "unallocated_budget_usd": plan["unallocated_budget_usd"],
                 "booking_steps": plan["steps"], "ranking": plan["ranking"],
                 "not_funded": plan["dropped"],
+                "blocks": plan["blocks"],  # D19: one complete block, with projected counts
                 "decision_metrics": [r["row"] for r in rows],
                 "metric_basis": [dict(r["basis"], refs=r["refs"]) for r in rows],
                 "comparisons": cmp_["rows"],
@@ -483,7 +484,7 @@ class Tools(object):
         out["missing_value_sentence"] = missing_value_sentence(self.req, rows, self.facts)
         # S11: refs for the records the code used; merged after the model's (agent.build_row)
         out["evidence_refs"] = evidence.code_refs(self.req, out, perf, self.get_scopes()["scopes"],
-                                                  limits)
+                                                  limits, ads=self._ads)
         return out
 
     # ---- dispatch for the model loop ----------------------------------------

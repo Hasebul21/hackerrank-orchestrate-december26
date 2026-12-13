@@ -331,7 +331,21 @@ class Raw(object):
         future -= visible  # an ab-test with one arm visible stays visible
         return {"req": req, "scopes": scopes, "ads": ads, "deliveries": deliveries,
                 "outcomes": outcomes, "seconds": seconds, "limits": limits,
+                "segments": [s for s in segs if s["reported_on"] <= as_of],
                 "visible": visible, "future": future}
+
+    def arms(self, comparison_id, as_of):
+        """D20 R5: each arm of a completed comparison, pooled over all its assigned deliveries,
+        from the raw ab_tests, delivery, outcome and secondary rows."""
+        rows = self.q("ab_tests", "SELECT * FROM ab_tests WHERE comparison_id = ?", [comparison_id])
+        dids = [r["delivery_id"] for r in rows]
+        c = {"deliveries": {d["delivery_id"]: d for d in self._in(
+                 "delivery_report", "SELECT * FROM delivery_report WHERE delivery_id IN (%s)", dids)},
+             "outcomes": self._in("outcome_reports",
+                                  "SELECT * FROM outcome_reports WHERE delivery_id IN (%s)", dids),
+             "seconds": self._in("secondary_reports",
+                                 "SELECT * FROM secondary_reports WHERE delivery_id IN (%s)", dids)}
+        return rows, c
 
 
 def _latest(rows, as_of):
@@ -386,6 +400,115 @@ def limit_in_force(c, ad_id, scope_id):
 
 def _num(x):
     return "%d" % x if float(x).is_integer() else "%.2f" % x
+
+
+# ---- D20: soft re-checks of creative claims, analyzed findings and test feasibility -----
+QUOTED = re.compile(u"[\"\u201c\u2018']([^\"\u201d\u2019']{4,})[\"\u201d\u2019']")
+COPY_ELEMENT = re.compile(r"\b(?:copy|line|caption|sentence|cta|button|body)\b", re.I)  # not headline
+DESCRIPTIVE = re.compile(r"\bad_\d+|media/|\bframe\b|\bimage\b|\bvideo\b|\d:\d\d|\bQuestion:|:\s", re.I)
+TIME = re.compile(r"(?<![\d.$])(?:(\d{1,2}):(\d{2}(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(ms|s)\b)")
+RANGE = re.compile(r"(?:\d{1,2}:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:ms|s)?)\s*(?:to|until|[-\u2013\u2014])\s*"
+                   r"(?:\d{1,2}:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:ms|s)\b)")
+WINDOW_Q = re.compile(r"playback window|portion|which (?:part|seconds)|actually (?:ran|shown|played)|"
+                      r"viewers saw|footage|\bplayed\b|segment", re.I)
+PRICE_TEXT = re.compile(r"\$\s?\d[^.]{0,60}\b(?:per arm|each arm|both arms|once|one-time|setup|total)\b|"
+                        r"\b(?:per arm|each arm|setup|readout setup)\b[^.]{0,40}\$\s?\d|"
+                        r"\bcosts? \$\s?\d", re.I)
+NOT_A_TEST_PRICE = re.compile(r"indivisible|not a per-arm test fee", re.I)
+MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+RESULT_DATE_Q = re.compile(r"\b(?:readout|result|results)\b[^.]{0,60}\b(?:by|before)\s+(?:the\s+)?"
+                           r"(?:" + MONTHS + r"\s+\d|\d{4}-\d\d-\d\d|\d{1,2}\s+" + MONTHS + r")", re.I)
+NUMBER = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
+TOL_MS = 50
+
+
+def _norm(s):
+    s = (s or "").lower()
+    for a, b in ((u"\u2019", "'"), (u"\u2018", "'"), (u"\u201c", '"'), (u"\u201d", '"'),
+                 (u"\u2013", "-"), (u"\u2014", "-"), (u"\u00a0", " ")):
+        s = s.replace(a, b)
+    return re.sub(r"\s+", " ", s).strip(" .,;:!?\"'")
+
+
+def copy_lines(rec):
+    """The copy a creative recommendation quotes: quoted spans in `reference`, or the whole
+    reference when the element is copy and the reference is not a description."""
+    ref = rec.get("reference") or ""
+    if not ref or not COPY_ELEMENT.search(rec.get("element") or "") or DESCRIPTIVE.search(ref):
+        return []  # an image, frame or video description is not a copy quote
+    return QUOTED.findall(ref) or [ref]
+
+
+def cited_ms(text):
+    """Every time in a reference, in ms: 00:01.7, 1.7 s, 1700 ms."""
+    out = []
+    for mm, ss, n, unit in TIME.findall(text or ""):
+        if mm:
+            out.append(int(round((int(mm) * 60 + float(ss)) * 1000)))
+        else:
+            out.append(int(round(float(n) * (1 if unit == "ms" else 1000))))
+    return out
+
+
+def arm_result(c, req, dids):
+    """One arm pooled over its deliveries: spend, outcomes, secondary counts, status."""
+    as_of = req["as_of"]
+    out = {"spend": 0.0, "count": 0, "num": 0, "den": 0, "primary": "final", "secondary": "final"}
+    for d in dids:
+        row = c["deliveries"].get(d)
+        if row is None:
+            out["primary"] = out["secondary"] = "missing"
+            continue
+        out["spend"] += row["spend_usd"]
+        o = _latest([r for r in c["outcomes"] if r["delivery_id"] == d and r["stage"] == "outcome"
+                     and r["event"] == req["success_event"]], as_of)
+        s = _latest([r for r in c["seconds"] if r["delivery_id"] == d
+                     and r["metric"] == req["secondary_metric"]], as_of)
+        for item, side, val in ((o, "primary", "count"), (s, "secondary", "numerator")):
+            if item is None:
+                out[side] = "missing"
+            elif item[val] is None and out[side] == "final":
+                out[side] = "pending"
+        if o is not None and o["count"] is not None:
+            out["count"] += o["count"]
+        if s is not None and s["numerator"] is not None:
+            out["num"] += s["numerator"]
+            out["den"] += s["denominator"] or 0
+    return out
+
+
+def finding_misses(arm_id, p, numbers, text):
+    """What an analyzed finding leaves out for one arm, against the raw rows."""
+    def has(x, tol=VALUE_TOL):
+        return any(abs(n - x) <= tol for n in numbers)
+    miss = []
+    if p["primary"] == "final" and p["count"]:
+        if not (has(p["count"], 0) or has(round(p["spend"] / p["count"], 2))):
+            miss.append("%s outcomes %d / $%s per outcome not in finding" % (
+                arm_id, p["count"], _num(round(p["spend"] / p["count"], 2))))
+    elif p["primary"] == "pending" and "pending" not in text:
+        miss.append("%s primary is pending but finding does not say so" % arm_id)
+    if p["secondary"] == "final" and p["den"]:
+        rate = round(100.0 * p["num"] / p["den"], 2)
+        if not (has(rate) or (has(p["num"], 0) and has(p["den"], 0))):
+            miss.append("%s secondary %s%% (%d/%d) not in finding" % (arm_id, _num(rate), p["num"], p["den"]))
+    elif p["secondary"] == "pending" and "pending" not in text:
+        miss.append("%s secondary is pending but finding does not say so" % arm_id)
+    return miss
+
+
+def priced_by(c, request, facts):
+    """Prices for a test: a recorded test_price fact, the question, or a visible ad-limit record."""
+    if any(f.get("kind") == "test_price" for f in facts):
+        return "a recorded test_price fact"
+    if PRICE_TEXT.search(request.get("question") or ""):
+        return "the question"
+    for l in c["limits"]:
+        reason = l.get("reason") or ""
+        if l["reported_on"] <= request["as_of"] and PRICE_TEXT.search(reason) \
+                and not NOT_A_TEST_PRICE.search(reason):
+            return l["limit_id"]
+    return None
 
 
 def review_case(raw, request, row, trace=None):
@@ -472,6 +595,10 @@ def review_case(raw, request, row, trace=None):
             elif lim_row["max_spend_usd"] is not None and usd > lim_row["max_spend_usd"] + USD_TOL:
                 bad.append(("D4", "%s in %s gets $%s over %s $%s" % (
                     ad, scope, _num(usd), lim_row["limit_id"], _num(lim_row["max_spend_usd"]))))
+            elif ("indivisible" in (lim_row.get("reason") or "").lower()
+                  and abs(usd - lim_row["max_spend_usd"]) > USD_TOL):  # D19: all or nothing
+                bad.append(("D4", "%s in %s gets $%s, part of the indivisible %s $%s" % (
+                    ad, scope, _num(usd), lim_row["limit_id"], _num(lim_row["max_spend_usd"]))))
         p = raw_pair(c, ad, scope)
         seen_ids += p["report_ids"]
         mrow = next((m for m in metrics_rows if _key(m) == (ad, scope)), {})
@@ -528,23 +655,109 @@ def review_case(raw, request, row, trace=None):
     add("R1 metrics match the raw reports", WARN, not diffs,
         "; ".join(diffs[:3]) if diffs else "%d values recomputed from the raw rows" % checked)
     facts = (trace or {}).get("question_facts") or []
-    priced = any(f.get("kind") == "test_price" for f in facts)
     rule_bad = []
-    for cmp_ in parsed["comparisons_json"]:
-        if cmp_.get("status") != "proposed":
-            continue
+    proposed = [x for x in parsed["comparisons_json"] if x.get("status") == "proposed"]
+    for cmp_ in proposed:
         if _num(float(lim)) not in (cmp_.get("decision_rule") or ""):
             rule_bad.append("decision_rule does not name the %s%% limit" % _num(float(lim)))
-        if priced:
-            if not all(k in cmp_ for k in ("estimated_cost_usd", "available_for_test_usd",
-                                           "fits_budget")):
-                rule_bad.append("test prices given but cost fields missing")
-            elif not _num_eq(cmp_["available_for_test_usd"], unalloc, USD_TOL):
-                rule_bad.append("available_for_test_usd is not the unallocated budget")
-    if any(c_.get("status") == "proposed" for c_ in parsed["comparisons_json"]):
+        if "available_for_test_usd" in cmp_ and \
+                not _num_eq(cmp_["available_for_test_usd"], unalloc, USD_TOL):
+            rule_bad.append("available_for_test_usd is not the unallocated budget")
+    if proposed:
         add("R2 proposed test answers the question", WARN, not rule_bad,
-            "; ".join(rule_bad) if rule_bad else "decision rule names the limit%s"
-            % ("; cost and fit fields present" if priced else ""))
+            "; ".join(rule_bad) if rule_bad else "decision rule names the limit")
+
+    # ---- D20 soft re-checks (WARN only) --------------------------------------------------
+    creative = parsed["creative_recommendations_json"]
+    # R3: a quoted copy line is in that ad's copy or CTA (or an ad the reference names)
+    bad3, n3 = [], 0
+    row_ads = set()  # ads the row cites, directly or through a delivery: a line may be borrowed
+    for i in cited:
+        row_ads.add(i if i in c["ads"] else (c["deliveries"].get(i) or {}).get("ad_id"))
+    for rec in creative:
+        lines = copy_lines(rec)
+        if not lines:
+            continue
+        ad_ids = [rec.get("ad_variant_id")] + sorted(a for a in row_ads if a)
+        pool = " | ".join(_norm((c["ads"].get(a) or {}).get("ad_copy")) + " | " +
+                          _norm((c["ads"].get(a) or {}).get("cta")) for a in ad_ids if a)
+        for line in lines:
+            n3 += 1
+            if _norm(line) not in pool:
+                bad3.append("%s: '%s' is not in the copy or CTA of it or any ad the row cites" % (rec.get("ad_variant_id"), line[:60]))
+    if n3:
+        add("R3 quoted copy is the ad's copy", WARN, not bad3,
+            "; ".join(bad3[:2]) if bad3 else "%d quoted line(s) found in the ad copy or CTA" % n3)
+    # R4: a cited timestamp is within 50 ms of a visible segment bound of that ad
+    bad4, n4 = [], 0
+    for rec in creative:
+        ad = rec.get("ad_variant_id")
+        dids = {d for d, r in c["deliveries"].items() if r["ad_id"] == ad}
+        bounds = {b for s in c["segments"] if s["delivery_id"] in dids
+                  for b in (s["segment_start_ms"], s["segment_end_ms"])}
+        if not bounds:
+            continue  # no segment report for this ad: nothing to check a time against
+        ends = [t for rng in RANGE.findall(rec.get("reference") or "") for t in cited_ms(rng)]
+        for ms in ends:  # window bounds only: a frame still or a clock time is not a bound
+            n4 += 1
+            near = min(bounds, key=lambda b: abs(b - ms))
+            if abs(near - ms) > TOL_MS:
+                bad4.append("%s: %d ms is %d ms from the nearest segment bound %d ms" % (
+                    ad, ms, abs(near - ms), near))
+    if n4:
+        add("R4 timestamps on segment bounds", WARN, not bad4,
+            "; ".join(bad4[:2]) if bad4 else "%d cited time(s) within %d ms of a segment bound"
+            % (n4, TOL_MS))
+    # R5: an analyzed finding matches each arm recomputed from the raw rows
+    bad5, n5 = [], 0
+    for cmp_ in parsed["comparisons_json"]:
+        if cmp_.get("status") != "analyzed" or not cmp_.get("comparison_id"):
+            continue
+        rows, arm_c = raw.arms(cmp_["comparison_id"], request["as_of"])
+        text = (cmp_.get("finding") or "").lower()
+        numbers = [float(x.replace(",", "")) for x in NUMBER.findall(text)]
+        by_arm = {}
+        for r in rows:
+            by_arm.setdefault(r["arm_id"], []).append(r["delivery_id"])
+        # the cohort is the scope of the first assigned delivery; a refill delivery in another
+        # scope may be left out (N8), so the finding may match either pool
+        first = arm_c["deliveries"].get(rows[0]["delivery_id"]) if rows else None
+        cohort = first["scope_id"] if first else None
+        for arm_id in sorted(by_arm):
+            n5 += 1
+            pools = [by_arm[arm_id]]
+            inside = [d for d in by_arm[arm_id]
+                      if (arm_c["deliveries"].get(d) or {}).get("scope_id") == cohort]
+            if inside and inside != by_arm[arm_id]:
+                pools.append(inside)
+            misses = [finding_misses(arm_id, arm_result(arm_c, request, p), numbers, text) for p in pools]
+            bad5 += min(misses, key=len)
+    if n5:
+        add("R5 analyzed finding matches the raw arms", WARN, not bad5,
+            "; ".join(bad5[:2]) if bad5 else "%d arm(s) recomputed from the raw rows" % n5)
+    # R6: a priced test carries its cost fields, and fits_deadline when there is a result date
+    if proposed:
+        source = priced_by(c, request, facts)
+        dated = any(f.get("kind") == "test_deadline" for f in facts) or \
+            RESULT_DATE_Q.search(request.get("question") or "")
+        bad6 = []
+        for cmp_ in proposed:
+            if source and not all(k in cmp_ for k in ("estimated_cost_usd", "available_for_test_usd",
+                                                     "fits_budget")):
+                bad6.append("prices in %s but estimated_cost_usd, available_for_test_usd or "
+                            "fits_budget missing" % source)
+            if dated and not isinstance(cmp_.get("fits_deadline"), bool):
+                bad6.append("a result date is given but fits_deadline is %s"
+                            % ("missing" if "fits_deadline" not in cmp_ else "null"))
+        if source or dated:
+            add("R6 priced test has its cost and timing fields", WARN, not bad6,
+                "; ".join(bad6[:2]) if bad6 else "cost%s fields present" % (" and deadline" if dated else ""))
+    # R7: a playback-window question gives the window's bounds
+    if c["segments"] and WINDOW_Q.search(request.get("question") or ""):
+        blob = json.dumps([creative, parsed["comparisons_json"], parsed["evidence_refs_json"]],
+                          ensure_ascii=False) + (row.get("rationale") or "")
+        add("R7 playback window has bounds", WARN, RANGE.search(blob),
+            "no start-end window in the row" if not RANGE.search(blob) else "window bounds given")
 
     # ---- the agent loop ----------------------------------------------------------------
     if trace is not None:
@@ -632,6 +845,8 @@ HAND_CHECKS = [
      {"funded": {("ad_58", "scope_1358"): 135}, "not_funded": ["ad_61"]}),
     ("case_36", "per-unit value from the question: ad_09 $22 per unit",
      {"funded": {("ad_09", None): 125}}),
+    ("case_54", "indivisible blocks (D19): ad_41 $150 projects 11, ad_42 $71 projects 7; $10 left",
+     {"funded": {("ad_41", "scope_336"): 150}, "unalloc": 10, "not_funded": ["ad_42"]}),
     ("case_38", "ineligible scope_330 gets nothing",
      {"not_funded": ["scope_330"]}),
     ("case_58", "ad_184 pending past the deadline; ad_131 funded",
@@ -705,7 +920,7 @@ def usage_report_md(per_model, run_id, n_requests):
         "",
         "Run `%s`: the full run that wrote the submitted `output.csv` (%d requests). Every line "
         "comes from the call ledger (`.cache/ledger.jsonl`, one JSON line per model call, written "
-        "by `code/llm.py`). Prices per million tokens (DECISIONS.md D5): %s. OpenRouter's own "
+        "by `code/llm.py`). Prices per million tokens (DECISIONS.md D17): %s. OpenRouter's own "
         "reported cost is shown next to ours." % (run_id, n_requests, "; ".join(
             "`%s` input $%.2f, cache reads $%.3f, cache writes $%.3f, output $%.2f"
             % ((m,) + _prices(m)) for m in sorted(per_model))),
@@ -767,12 +982,23 @@ def evaluation_md(reviews, csv_result, hand, sample_text, run_id):
         "compute_plan tools were called.",
         "- **Reasoning.** R1: each confirmed metric value and meets_limit is recomputed from the "
         "latest report on or before as_of (pooled across one ad's deliveries in a scope). R2: a "
-        "proposed test's decision rule names the secondary limit, and when the question prices "
-        "the test, the cost, available and fits fields are present and available equals the "
-        "unallocated budget.",
+        "proposed test's decision rule names the secondary limit, and available_for_test_usd "
+        "equals the unallocated budget. Added after the final run (DECISIONS.md D20): R3: a "
+        "quoted copy line (a copy, line, caption, CTA or body element that is not an image or "
+        "frame description) is in the copy or CTA of that ad or an ad the row cites. R4: each "
+        "start or end of a cited time window is within 50 ms of a segment bound of that ad "
+        "reported by as_of (frame stills are not checked). R5: each arm of an analyzed comparison "
+        "is recomputed from the raw ab_tests, delivery, outcome and secondary rows, pooled over "
+        "its deliveries (or over those in the cohort scope, N8); the finding must give its "
+        "outcomes or cost per outcome and its secondary rate or counts, or say pending. R6: a "
+        "proposed test priced by a recorded fact, the question or a visible ad-limit record "
+        "carries estimated_cost_usd, available_for_test_usd and fits_budget, and a true or false "
+        "fits_deadline when the question gives a result date. R7: when the question asks which "
+        "portion played and the case has segment reports, the row gives a start-end window.",
         "- **Decision.** D1: allocations + unallocated = budget. D2: only eligible scopes of the "
         "case and client ads of the campaign. D3: scope caps. D4: the ad limit in force "
-        "(reported and effective by as_of, latest effective wins; $0 or 0 capacity blocks). D5: "
+        "(reported and effective by as_of, latest effective wins; $0 or 0 capacity blocks; an "
+        "indivisible block is funded exactly or not at all, D19). D5: "
         "every funded ad has a settled primary result and a settled secondary result within the "
         "limit (integer compare, operator honored), or a question-given worst case that meets it "
         "(D4). D6: unallocated money comes with what would change the plan.",
@@ -780,7 +1006,7 @@ def evaluation_md(reviews, csv_result, hand, sample_text, run_id):
         "is noted).",
         "",
         "**Verdict.** FAIL when a hard rule breaks: C1, E1, E2 or D1-D5. WARN when only a soft "
-        "check (E3, R1, R2, D6, V1) flags. PASS otherwise.",
+        "check (E3, R1-R7, D6, V1) flags. PASS otherwise.",
         "",
         "## Summary",
         "",

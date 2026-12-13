@@ -19,7 +19,7 @@ import json
 import os
 import time
 import urllib.error
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 import evidence
 import llm
@@ -80,19 +80,61 @@ def user_message(request):
 
 # ---- rows ------------------------------------------------------------------------
 
-def code_rationale(plan):
-    """Code-only rationale from the booking steps (B5); the fallback text."""
+GOAL = {"cost_per_outcome": "the lowest cost per %s",
+        "net_value": "the highest net value per %s",
+        "max_confirmed_outcomes": "the most confirmed %s"}
+
+
+def _words(name):
+    return (name or "").replace("_", " ")
+
+
+def _what_would_change(plan, request):
+    """D19 (#4): a pending decision row that could take the money left, else the reason."""
+    for d in plan.get("not_funded", []):
+        if "pending" in d["reason"]:
+            return ("%s in %s would change the plan if its %s settles within the limit."
+                    % (d["ad_variant_id"], d["scope_id"], d["reason"].split()[0]))
+    if any(b["chosen"] for b in plan.get("blocks") or []):
+        return "A signed block that fits the money left would change the plan."
+    if not plan["allocations"]:
+        return "An ad that meets the %s %s%% limit would change the plan." % (
+            request["secondary_operator"], _fmt_pct(request["secondary_limit_pct"]))
+    return "A passing ad with room in an eligible scope would change the plan."
+
+
+def code_rationale(plan, request=None):
+    """Code-only rationale from the booking steps (B5); the fallback text. With the
+    request (D19, #4) it also names the client's goal, the secondary limit and, when
+    money is left, what would change the plan."""
+    text = ""
+    if request is not None:
+        text = "Goal: %s, with %s %s %s%%. " % (
+            GOAL.get(request["objective"], "%s") % _words(request.get("success_event")),
+            _words(request["secondary_metric"]), request["secondary_operator"],
+            _fmt_pct(request["secondary_limit_pct"]))
     parts = ["%s in %s $%s (stopped by %s)" % (s["ad_variant_id"], s["scope_id"], s["usd"],
                                                 s["stopped_by"])
              for s in plan["booking_steps"] if s["usd"]]
-    text = ("Booked " + "; ".join(parts) + "." if parts else "No ad passes, so nothing is booked.")
+    text += ("Booked " + "; ".join(parts) + ", each within the secondary limit."
+             if parts else "No ad passes, so nothing is booked.")
     if plan["unallocated_budget_usd"]:
-        text += " $%s stays unallocated: no other passing ad has room." % plan["unallocated_budget_usd"]
+        why = ("the question allows one complete block, booked whole"
+               if any(b["chosen"] for b in plan.get("blocks") or [])
+               else "no other passing ad has room" if plan["allocations"]
+               else "no ad passes")
+        text += " $%s stays unallocated: %s." % (plan["unallocated_budget_usd"], why)
+        if request is not None and not plan.get("rationale_sentence"):
+            text += " " + _what_would_change(plan, request)
     if plan.get("missing_value_sentence"):  # S11: say the question-given value was not applied
         text += " " + plan["missing_value_sentence"]
     if plan.get("rationale_sentence"):  # D13: what to test when the question did not ask
         text += " " + plan["rationale_sentence"]
     return text
+
+
+def _fmt_pct(x):
+    return ("%d" % x) if float(x).is_integer() else ("%s" % x)
 
 
 def code_row(request, plan, rationale=None):
@@ -105,7 +147,7 @@ def code_row(request, plan, rationale=None):
         "creative_recommendations_json": [],
         "comparisons_json": plan["comparisons"],
         "evidence_refs_json": list(plan.get("evidence_refs", [])),
-        "rationale": rationale if rationale is not None else code_rationale(plan),
+        "rationale": rationale if rationale is not None else code_rationale(plan, request),
     }
 
 
@@ -130,18 +172,54 @@ def merge_comparisons(code_rows, drafted):
     return out
 
 
-def build_row(request, plan, draft):
-    # type: (Dict, Dict, Dict) -> Dict
-    """Option A: code columns from the plan, text columns from the draft."""
+def build_row(request, plan, draft, ads=None):
+    # type: (Dict, Dict, Dict, Optional[Dict[str, Dict]]) -> Dict
+    """Option A: code columns from the plan, text columns from the draft.
+    ads (Tools._ads): D18, add the ad record of each creative recommendation's ad."""
     row = code_row(request, plan, rationale=draft["rationale"].strip())
     row["creative_recommendations_json"] = [
         {k: c[k] for k in CREATIVE_KEYS if k in c and (c[k] is not None or k == "ad_variant_id")}
         for c in draft["creative_recommendations"]]
     row["comparisons_json"] = merge_comparisons(plan["comparisons"], draft["comparisons"])
+    extra = evidence.ad_refs([c.get("ad_variant_id") for c in draft["creative_recommendations"]],
+                             ads) if ads else []
     row["evidence_refs_json"] = evidence.merge(
         [{"source_id": e["source_id"], "detail": e["detail"]} for e in draft["evidence_refs"]],
-        plan.get("evidence_refs", []))
+        list(plan.get("evidence_refs", [])) + extra)
     return row
+
+
+def resolve_media_paths(draft, ads):
+    # type: (Dict, Dict[str, Dict]) -> Tuple[Dict, List[str]]
+    """D18 (R1b): a media file path given as a source_id becomes its ad's ID, only when
+    the owner is clear; anything else is left for the verifier (R1 still fires).
+    - creative_recommendations[i]: the path is one of that recommendation's own ad's files;
+    - evidence_refs[i]: exactly one of the case's ads owns the path, or exactly one ad
+      named by a creative recommendation owns it (paths are shared: 213 ads, 80 paths).
+    Returns (a copy of the draft, the swaps made as "where: path -> ad_id")."""
+    draft = json.loads(json.dumps(draft))
+    swaps = []
+    owners = lambda path: [k for k, a in ads.items() if path in (a.get("media_files") or [])]
+    crs = draft.get("creative_recommendations")
+    crs = [c for c in crs if isinstance(c, dict)] if isinstance(crs, list) else []
+    for i, c in enumerate(crs):
+        ad = ads.get(c.get("ad_variant_id")) if isinstance(c.get("ad_variant_id"), str) else None
+        sid = c.get("source_id")
+        if ad and isinstance(sid, str) and sid in (ad.get("media_files") or []):
+            c["source_id"] = c["ad_variant_id"]
+            swaps.append("creative_recommendations[%d]: %s -> %s" % (i, sid, c["ad_variant_id"]))
+    named = {c.get("ad_variant_id") for c in crs}
+    refs = draft.get("evidence_refs")
+    for i, r in enumerate(refs if isinstance(refs, list) else []):
+        sid = r.get("source_id") if isinstance(r, dict) else None
+        if not isinstance(sid, str) or sid in ads:
+            continue
+        own = owners(sid)
+        pick = own if len(own) == 1 else sorted(set(own) & named)
+        if len(pick) == 1:
+            r["source_id"] = pick[0]
+            swaps.append("evidence_refs[%d]: %s -> %s" % (i, sid, pick[0]))
+    return draft, swaps
 
 
 # ---- model calls -----------------------------------------------------------------
@@ -255,10 +333,13 @@ def run_case(ds, request, chat_fn=llm.chat, trace_dir=DEFAULT_TRACE_DIR, purpose
             elif name == "submit_draft":
                 submits += 1
                 plan = tools.compute_plan()
-                errors = verify.verify_draft(args, plan, tools)
-                trace["verifier"].append({"attempt": submits, "errors": errors})
+                # D18: media paths -> ad IDs before the check; the trace keeps the model's args
+                draft, swaps = resolve_media_paths(args, tools._ads)
+                errors = verify.verify_draft(draft, plan, tools)
+                trace["verifier"].append(dict({"attempt": submits, "errors": errors},
+                                              **({"media_swaps": swaps} if swaps else {})))
                 if not errors:
-                    row = build_row(request, plan, args)
+                    row = build_row(request, plan, draft, ads=tools._ads)
                     content = {"accepted": True}
                     done = True
                 elif submits >= MAX_SUBMITS:

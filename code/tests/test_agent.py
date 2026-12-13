@@ -116,7 +116,9 @@ class AgentTest(unittest.TestCase):
         for rid in ("case_01", "scope_29", "scope_110", "outcome-report_06", "secondary-report_03",
                     "ad-limit_01", "delivery_03", "ab-test_01"):
             self.assertIn(rid, ids)
-        self.assertNotIn("delivery_01", ids)  # ad_13 in Boston is not funded
+        # D18: ad_13 in Boston is not funded; its delivery is cited, with why
+        detail = [r["detail"] for r in refs if r["source_id"] == "delivery_01"][0]
+        self.assertIn("not funded: secondary", detail)
 
     def test_code_refs_pass_the_verifier_and_stay_out_of_the_tool_result(self):
         seen = []
